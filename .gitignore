@@ -1,0 +1,7 @@
+out/
+cache/
+.env
+node_modules/
+dependencies/
+logs/
+dist/

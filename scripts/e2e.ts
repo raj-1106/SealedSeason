@@ -1,0 +1,401 @@
+// Dec 28 kill-switch loop for SealedSeason on BSC testnet (chain 97). SENDS REAL TRANSACTIONS.
+// Usage: npx tsx scripts/e2e.ts --yes
+// Env (names only): BSC_TESTNET_RPC_URL, OPERATOR_PRIVATE_KEY, USER_A_PRIVATE_KEY, USER_B_PRIVATE_KEY,
+//                   CUSDC_MOCK, USDC_MOCK
+// Writes logs/e2e-<timestamp>.json. Exit code is non-zero if any check FAILs.
+//
+// Season parameters and why:
+//   epochLen 120s x 5 epochs, base [1,1,1], k [8,8,8] => each weight w_i in [1, 257).
+//   pool 50 cUSDC. A deposits 300 at epoch 0, B deposits 100 at epoch 2.
+//   acc is cUSDC base units x seconds. A's acc at refresh (~240s in) is ~7e10, at the end ~1.8e11.
+//   c1 (acc cap) = 1e11: caps A's final acc (so the min() is exercised) but not B's (~4e10).
+//   c2 (check-in cap) = 3 epochs. A refreshes once, so min(c2, checkins) = 1 (cap not hit, by design).
+//   t = [1e10, 1e11, 1e12]: with A's refresh acc ~7.2e10 and w1 in 1..256, P ~ w1*7.2e10, so
+//   tier is >= 1 always and rises with the random w1 (w1>=2 -> 2, w1>=14 -> 3; 1e12/7.2e10 = 13.9).
+//   Tiers are not trivial and depend on the operator-blind weights, which is the point of the check.
+//   minAcc = 1e9: the check-in and held terms count only once acc >= minAcc. Every path here clears
+//   it by >= 36x: A at refresh ~7.2e10, A at finalize ~1.8e11, B at finalize ~3.6e10 (100e6 x ~360s).
+//   So the w2/w3 terms are exercised for both users.
+//   maxC1 = 1e12 (>= c1 = 1e11, so the contract clamp is a no-op here), maxParticipants = 100.
+//   Contract bound: 100 * (257*1e12 + 257*5 + 257) ~ 2.6e16 << 2^64, so the constructor accepts it.
+import { generatePrivateKey } from "viem/accounts";
+import {
+  createPublicClient, decodeAbiParameters, getContractAddress, http, parseAbi,
+  zeroHash, type Abi, type Address, type Hex,
+} from "viem";
+import { NotEntitledError } from "@zama-fhe/sdk";
+import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+
+// Guard 1 (before any env read or client creation): explicit consent.
+if (!process.argv.includes("--yes")) {
+  console.error(
+    "Refusing to run: this script sends ~15-25 real transactions on BSC testnet (chain 97) and takes ~17 minutes.\n" +
+      "Re-run with --yes to proceed.",
+  );
+  process.exit(2);
+}
+// ./lib/sdk.ts loads .env at import time, so it is imported only after the guard above.
+const { makeSdk, need } = await import("./lib/sdk.ts");
+
+const U = 1_000_000n; // 1 cUSDC (6 decimals)
+const EPOCH_LEN = 120n;
+const NUM_EPOCHS = 5n;
+const START_LEAD = 360n; // seconds from "now" to season start: covers deploy, encrypt, setup, fundPool
+const BASE = [1n, 1n, 1n] as const;
+const K = [8, 8, 8] as const;
+const POOL = 50n * U;
+const DEP_A = 300n * U;
+const DEP_B = 100n * U;
+const CAPS = [100_000_000_000n, 3n] as const;
+const THRESH = [10_000_000_000n, 100_000_000_000n, 1_000_000_000_000n] as const;
+const MIN_ACC = 1_000_000_000n;
+const MAX_C1 = 1_000_000_000_000n;
+const MAX_PARTICIPANTS = 100;
+const NEED = { operator: POOL, A: DEP_A, B: DEP_B } as const; // minimum cUSDC per signer
+
+const tokenAbi = parseAbi([
+  "function setOperator(address operator, uint48 until)",
+  "function confidentialBalanceOf(address) view returns (bytes32)",
+]);
+const usdcAbi = parseAbi(["function mint(address to, uint256 amount)"]);
+
+type CheckResult = { name: string; ok: boolean; detail?: string };
+const log: {
+  startedAt: string; season?: Address; txs: Record<string, string>; values: Record<string, unknown>;
+  checks: CheckResult[]; fatal?: string;
+} = { startedAt: new Date().toISOString(), txs: {}, values: {}, checks: [] };
+
+const check = (name: string, ok: boolean, detail?: string) => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  (" + detail + ")" : ""}`);
+  log.checks.push({ name, ok, detail });
+  if (!ok) process.exitCode = 1;
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const errLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0];
+/** Run one step; a thrown error is recorded as FAIL and the script continues. */
+async function step(name: string, fn: () => Promise<void>) {
+  console.log(`\n== ${name}`);
+  try { await fn(); } catch (e) { check(`${name} (threw)`, false, errLine(e)); }
+}
+
+async function main() {
+  const rpc = need("BSC_TESTNET_RPC_URL");
+  const CUSDC = need("CUSDC_MOCK") as Address;
+  const USDC = need("USDC_MOCK") as Address;
+
+  // Guard 2: the RPC must be chain 97. Read-only call.
+  const chainId = await createPublicClient({ transport: http(rpc) }).getChainId();
+  if (chainId !== 97) {
+    console.error(`Refusing to run: RPC chainId is ${chainId}, expected 97.`);
+    process.exitCode = 2;
+    return;
+  }
+
+  const op = makeSdk(need("OPERATOR_PRIVATE_KEY") as Hex, rpc);
+  const A = makeSdk(need("USER_A_PRIVATE_KEY") as Hex, rpc);
+  const B = makeSdk(need("USER_B_PRIVATE_KEY") as Hex, rpc);
+  const stranger = makeSdk(generatePrivateKey(), rpc); // no funds needed: decrypt is signature-only
+  const pc = op.publicClient;
+  const addr = { operator: op.account.address, A: A.account.address, B: B.account.address };
+  log.values.addresses = { ...addr, stranger: stranger.account.address, token: CUSDC };
+
+  console.log("Plan (chain 97):");
+  console.log(` operator ${addr.operator}\n user A  ${addr.A}\n user B  ${addr.B}\n token    ${CUSDC}`);
+  console.log(` season: ${NUM_EPOCHS} epochs x ${EPOCH_LEN}s, pool ${POOL / U} cUSDC, deposits A ${DEP_A / U} / B ${DEP_B / U}`);
+  console.log(" txs: top up cUSDC if needed, setOperator x3, deploy, setup, fundPool, deposit x2, refreshTier,");
+  console.log("      finalize, requestReveal, submitReveal, claim x2. Then waits ~17 minutes in total.");
+
+  const artifact = JSON.parse(readFileSync("out/SealedSeason.sol/SealedSeason.json", "utf8")) as {
+    abi: Abi; bytecode: { object: Hex };
+  };
+  const abi = artifact.abi;
+
+  const send = async (label: string, who: typeof op, p: Promise<Hex>) => {
+    const hash = await p;
+    log.txs[label] = hash;
+    console.log(`${label} tx:`, hash);
+    const rc = await who.publicClient.waitForTransactionReceipt({ hash });
+    check(`${label} succeeded`, rc.status === "success");
+    return rc;
+  };
+  const read = <T>(functionName: string, args: unknown[] = [], address = season) =>
+    pc.readContract({ address: address!, abi, functionName, args }) as Promise<T>;
+  const write = (who: typeof op, label: string, functionName: string, args: unknown[] = []) =>
+    send(label, who, who.walletClient.writeContract({ address: season!, abi, functionName, args }));
+  const dec = async (who: typeof op, handle: Hex, contract: Address) => {
+    const r = await who.sdk.decryption.decryptValues([{ encryptedValue: handle, contractAddress: contract }]);
+    return BigInt(r[handle] as bigint);
+  };
+  const refused = async (name: string, who: typeof op, handle: Hex) => {
+    if (handle === zeroHash) { check(`${name} is refused`, false, "handle is uninitialized, test is vacuous"); return; }
+    try {
+      const v = await dec(who, handle, season!);
+      check(`${name} is refused`, false, `decrypt SUCCEEDED with ${v}`);
+    } catch (e) {
+      const msg = errLine(e);
+      const acl = e instanceof NotEntitledError || /entitled|ACL/i.test(msg);
+      check(`${name} is refused`, acl, acl ? msg : `threw, but not an ACL refusal: ${msg}`);
+    }
+  };
+  const waitUntil = async (ts: bigint) => {
+    for (;;) {
+      const t = (await pc.getBlock()).timestamp;
+      if (t >= ts) return;
+      await sleep(Number(ts - t > 20n ? 5000n : 2000n));
+    }
+  };
+  const cBal = async (who: typeof op) => {
+    const h = (await pc.readContract({ address: CUSDC, abi: tokenAbi, functionName: "confidentialBalanceOf", args: [who.account.address] })) as Hex;
+    return h === zeroHash ? 0n : dec(who, h, CUSDC);
+  };
+
+  let season: Address | undefined;
+  let start = 0n;
+  const end0 = () => start + EPOCH_LEN * NUM_EPOCHS;
+
+  // ---- 0. preconditions
+  await step("0 preconditions: cUSDC balances", async () => {
+    for (const [name, who] of [["operator", op], ["A", A], ["B", B]] as const) {
+      const have = await cBal(who);
+      const want = NEED[name];
+      log.values[`cUSDC_before_topup_${name}`] = have;
+      if (have >= want) { console.log(`${name} has ${have} >= ${want}`); continue; }
+      const delta = want - have;
+      await send(`0 mint USDC ${name}`, who, who.walletClient.writeContract({
+        address: USDC, abi: usdcAbi, functionName: "mint", args: [who.account.address, delta],
+      }));
+      const res = await who.sdk.createWrappedToken(CUSDC).shield(delta);
+      log.txs[`0 shield ${name}`] = res.txHash;
+      console.log(`0 shield ${name} tx:`, res.txHash);
+      check(`0 shield ${name} succeeded`, res.receipt.status === "success");
+      check(`0 ${name} cUSDC >= ${want}`, (await cBal(who)) >= want);
+    }
+  });
+
+  await step("0 probe setOperator on cUSDC", async () => {
+    const until = Number((await pc.getBlock()).timestamp) + 86400;
+    try {
+      await pc.simulateContract({
+        address: CUSDC, abi: tokenAbi, functionName: "setOperator", args: [addr.A, until], account: addr.operator,
+      });
+      check("0 CUSDC_MOCK.setOperator(address,uint48) exists", true);
+    } catch (e) {
+      check("0 CUSDC_MOCK.setOperator(address,uint48) exists", false, errLine(e));
+      throw new Error("token has no usable setOperator; cannot continue");
+    }
+  });
+
+  // ---- 1. deploy + setup (season address is predicted from the operator nonce so setOperator can go first)
+  await step("1 setOperator, deploy, setup", async () => {
+    const n = BigInt(await pc.getTransactionCount({ address: addr.operator, blockTag: "pending" }));
+    const predicted = getContractAddress({ from: addr.operator, nonce: n + 1n });
+    const until = Number((await pc.getBlock()).timestamp) + 7 * 86400;
+    const opTx = op.walletClient.writeContract({
+      address: CUSDC, abi: tokenAbi, functionName: "setOperator", args: [predicted, until], nonce: Number(n),
+    });
+    await send("0 setOperator operator", op, opTx);
+    for (const [n2, who] of [["A", A], ["B", B]] as const) {
+      await send(`0 setOperator ${n2}`, who, who.walletClient.writeContract({
+        address: CUSDC, abi: tokenAbi, functionName: "setOperator", args: [predicted, until],
+      }));
+    }
+
+    const now = (await pc.getBlock()).timestamp;
+    start = now + START_LEAD;
+    const deployTx = await op.walletClient.deployContract({
+      abi, bytecode: artifact.bytecode.object, nonce: Number(n) + 1,
+      args: [CUSDC, start, end0(), EPOCH_LEN, POOL, [...BASE], [...K], MIN_ACC, MAX_C1, MAX_PARTICIPANTS],
+    });
+    log.txs["1 deploy"] = deployTx;
+    console.log("1 deploy tx:", deployTx);
+    const rc = await pc.waitForTransactionReceipt({ hash: deployTx });
+    check("1 deploy succeeded", rc.status === "success");
+    check("1 deployed address == predicted", rc.contractAddress?.toLowerCase() === predicted.toLowerCase());
+    season = rc.contractAddress as Address;
+    log.season = season;
+    log.values.start = start;
+    log.values.end = end0();
+    console.log("season:", season, "start:", start, "end:", end0());
+
+    const enc = await op.sdk.encrypt({
+      values: [
+        { type: "euint64", value: CAPS[0] }, { type: "euint64", value: CAPS[1] },
+        { type: "euint64", value: THRESH[0] }, { type: "euint64", value: THRESH[1] }, { type: "euint64", value: THRESH[2] },
+      ],
+      contractAddress: season, userAddress: addr.operator,
+    });
+    const ev = enc.encryptedValues;
+    await write(op, "1 setup", "setup", [[ev[0], ev[1]], [ev[2], ev[3], ev[4]], enc.inputProof]);
+    check("1 setupDone", (await read<boolean>("setupDone")) === true);
+  });
+
+  // ---- 2. fund pool
+  await step("2 fundPool", async () => {
+    const t = (await pc.getBlock()).timestamp;
+    const early = t < start;
+    check("2 block time < season start before fundPool", early, `now=${t} start=${start}`);
+    if (!early) throw new Error("season already started; raise START_LEAD and rerun");
+    await write(op, "2 fundPool", "fundPool");
+    check("2 poolFunded", (await read<boolean>("poolFunded")) === true);
+  });
+
+  // ---- 3. deposits at different times
+  const deposit = async (label: string, who: typeof op, amount: bigint) => {
+    const enc = await who.sdk.encrypt({
+      values: [{ type: "euint64", value: amount }], contractAddress: season!, userAddress: who.account.address,
+    });
+    await write(who, label, "deposit", [enc.encryptedValues[0], enc.inputProof]);
+  };
+  await step("3 deposit A (epoch 0)", async () => {
+    if (!season) throw new Error("no season");
+    await waitUntil(start + 3n);
+    await deposit("3 deposit A", A, DEP_A);
+    check("3 A is participant", (await read<boolean>("isParticipant", [addr.A])) === true);
+  });
+  await step("3 deposit B (epoch 2)", async () => {
+    if (!season) throw new Error("no season");
+    await waitUntil(start + 2n * EPOCH_LEN + 3n);
+    await deposit("3 deposit B", B, DEP_B);
+    check("3 B is participant", (await read<boolean>("isParticipant", [addr.B])) === true);
+  });
+
+  // ---- 4. refreshTier A, decrypt tier and acc
+  let tierA: bigint | undefined;
+  let accAtRefresh: bigint | undefined;
+  let checkinsAtRefresh = 0n;
+  let heldAtRefresh = false;
+  await step("4 refreshTier A", async () => {
+    if (!season) throw new Error("no season");
+    await write(A, "4 refreshTier A", "refreshTier");
+    checkinsAtRefresh = BigInt(await read<bigint>("checkins", [addr.A]));
+    heldAtRefresh = await read<boolean>("held", [addr.A]);
+    tierA = await dec(A, await read<Hex>("tierHandle", [addr.A]), season);
+    accAtRefresh = await dec(A, await read<Hex>("accHandle", [addr.A]), season);
+    Object.assign(log.values, { tierA, accAtRefresh, checkinsAtRefresh, heldAtRefresh });
+    console.log("A tier:", tierA, "acc at refresh:", accAtRefresh);
+    check("4 A tier in 0..3", tierA >= 0n && tierA <= 3n, `tier=${tierA}`);
+  });
+
+  // ---- 5. refused decrypts (before reveal, so weights are still private)
+  await step("5 refused decrypts", async () => {
+    if (!season) throw new Error("no season");
+    const tierH = await read<Hex>("tierHandle", [addr.A]);
+    await refused("5 stranger decrypting A's tier", stranger, tierH);
+    await refused("5 operator decrypting weightHandle(0)", op, await read<Hex>("weightHandle", [0n]));
+  });
+
+  // ---- 6. finalize
+  let accFinal: Record<"A" | "B", bigint> = { A: 0n, B: 0n };
+  await step("6 finalize", async () => {
+    if (!season) throw new Error("no season");
+    await waitUntil(end0() + 3n);
+    await write(op, "6 finalize", "finalize", [[addr.A, addr.B]]);
+    check("6 finalizedCount == 2", BigInt(await read<bigint>("finalizedCount")) === 2n);
+    accFinal = {
+      A: await dec(A, await read<Hex>("accHandle", [addr.A]), season),
+      B: await dec(B, await read<Hex>("accHandle", [addr.B]), season),
+    };
+    log.values.accFinal = accFinal;
+    // P is allowThis only; the handle is initialized only after finalize, so test refusal here.
+    const pA = await read<Hex>("pointsHandle", [addr.A]);
+    await refused("5 stranger decrypting A's points", stranger, pA);
+    await refused("5 A decrypting own pointsHandle", A, pA);
+  });
+
+  // ---- 7. requestReveal
+  await step("7 requestReveal", async () => {
+    if (!season) throw new Error("no season");
+    await write(op, "7 requestReveal", "requestReveal");
+    check("7 revealRequested", (await read<boolean>("revealRequested")) === true);
+  });
+
+  // ---- 8. public decrypt, 9. submitReveal
+  let clear: bigint[] = [];
+  await step("8 decryptPublicValues, 9 submitReveal", async () => {
+    if (!season) throw new Error("no season");
+    const handles = await read<Hex[]>("revealHandles");
+    check("8 revealHandles has 10 entries", handles.length === 10);
+    const pub = await op.sdk.decryption.decryptPublicValues([...handles]);
+    clear = handles.map((h) => BigInt(pub.clearValues[h] as bigint));
+    check("8 got 10 cleartexts and a proof", clear.length === 10 && pub.decryptionProof.length > 2);
+    const cleartexts = pub.abiEncodedClearValues;
+    const decoded = decodeAbiParameters(Array.from({ length: 10 }, () => ({ type: "uint256" as const })), cleartexts);
+    const sameOrder = decoded.length === 10 && decoded.every((v, i) => v === clear[i]);
+    // Never re-encode: the KMS signed these exact bytes, so checkSignatures would revert on any other encoding.
+    check("8 abiEncodedClearValues order matches revealHandles order", sameOrder, sameOrder ? undefined : "SDK order differs from handle order");
+    log.values.revealClear = clear;
+    await write(op, "9 submitReveal", "submitReveal", [cleartexts, pub.decryptionProof]);
+    check("9 revealed", (await read<boolean>("revealed")) === true);
+  });
+
+  // ---- 10. claims
+  const balBefore = { A: 0n, B: 0n };
+  const reward = { A: 0n, B: 0n };
+  const balAfter = { A: 0n, B: 0n };
+  await step("10 claim A and B", async () => {
+    if (!season) throw new Error("no season");
+    balBefore.A = await cBal(A);
+    balBefore.B = await cBal(B);
+    await write(A, "10 claim A", "claim");
+    await write(B, "10 claim B", "claim");
+    reward.A = await dec(A, await read<Hex>("rewardHandle", [addr.A]), season);
+    reward.B = await dec(B, await read<Hex>("rewardHandle", [addr.B]), season);
+    balAfter.A = await cBal(A);
+    balAfter.B = await cBal(B);
+    Object.assign(log.values, { balBefore, balAfter, reward });
+  });
+
+  // ---- assertions
+  await step("assertions", async () => {
+    if (clear.length !== 10) throw new Error("no reveal data");
+    const [w1, w2, w3, c1, c2, t1, t2, t3, total, funded] = clear as [
+      bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint,
+    ];
+    const w = [w1, w2, w3];
+    const t = [t1, t2, t3];
+    const min = (a: bigint, b: bigint) => (a < b ? a : b);
+    const points = (acc: bigint, checkins: bigint, held: boolean) =>
+      w1 * min(acc, c1) + (acc >= MIN_ACC ? w2 * min(c2, checkins) + (held ? w3 : 0n) : 0n);
+
+    check("weights inside [base_i, base_i + 2^k_i)", w.every((x, i) => x >= BASE[i]! && x < BASE[i]! + (1n << BigInt(K[i]!))), `w=${w}`);
+    check("revealed caps/thresholds match setup (c1 clamped to maxC1)", c1 === min(CAPS[0], MAX_C1) && c2 === CAPS[1] && t.every((x, i) => x === THRESH[i]));
+    check("revealed funded == pool", funded === POOL);
+    check("rewardsEnabled == true", (await read<boolean>("rewardsEnabled")) === true);
+    const onchainW = await Promise.all([0n, 1n, 2n].map((i) => read<bigint>("revealedWeights", [i])));
+    check("revealedWeights() getters match decrypted weights", onchainW.every((x, i) => BigInt(x) === w[i]));
+
+    if (tierA !== undefined && accAtRefresh !== undefined) {
+      const P = points(accAtRefresh, checkinsAtRefresh, heldAtRefresh);
+      const expect = BigInt(t.filter((tj) => P >= tj).length);
+      check("A's tier == local recompute", tierA === expect, `P=${P} tier=${tierA} expected=${expect}`);
+    } else check("A's tier == local recompute", false, "tier or acc was not decrypted");
+
+    const pA = points(accFinal.A, BigInt(await read<bigint>("checkins", [addr.A])), await read<boolean>("held", [addr.A]));
+    const pB = points(accFinal.B, BigInt(await read<bigint>("checkins", [addr.B])), await read<boolean>("held", [addr.B]));
+    check("total == P_A + P_B", total === pA + pB, `total=${total} sum=${pA + pB}`);
+    const expA = (pA * POOL) / total;
+    const expB = (pB * POOL) / total;
+    Object.assign(log.values, { pA, pB, expA, expB });
+    check("reward A == floor(P_A*pool/total)", reward.A === expA, `${reward.A} vs ${expA}`);
+    check("reward B == floor(P_B*pool/total)", reward.B === expB, `${reward.B} vs ${expB}`);
+    check("rewardA + rewardB <= pool", reward.A + reward.B <= POOL, `${reward.A + reward.B} <= ${POOL}`);
+    check("A balance rose by reward + principal", balAfter.A - balBefore.A === reward.A + DEP_A,
+      `delta=${balAfter.A - balBefore.A} expected=${reward.A + DEP_A}`);
+    check("B balance rose by reward + principal", balAfter.B - balBefore.B === reward.B + DEP_B,
+      `delta=${balAfter.B - balBefore.B} expected=${reward.B + DEP_B}`);
+  });
+}
+
+try {
+  await main();
+} catch (e) {
+  log.fatal = errLine(e);
+  console.error("FATAL:", log.fatal);
+  process.exitCode = 1;
+} finally {
+  mkdirSync("logs", { recursive: true });
+  const file = `logs/e2e-${log.startedAt.replace(/[:.]/g, "-")}.json`;
+  writeFileSync(file, JSON.stringify(log, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
+  const failed = log.checks.filter((c) => !c.ok).length;
+  console.log(`\n${log.checks.length - failed} PASS, ${failed} FAIL. Log: ${file}`);
+}
