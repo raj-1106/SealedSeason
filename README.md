@@ -50,7 +50,6 @@ The full season loop has run once on BSC testnet with real FHE, using our own wa
 **Not done yet**
 
 - Testing the web app's wallet flow in a browser with a real wallet
-- Keeper script for finalize and reveal
 - A public season with outside users
 - Security audit
 
@@ -97,7 +96,7 @@ Full table and leak math: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 | [contracts/](contracts/) | `SealedSeason.sol`, one season per deployment |
 | [test/](test/) | Forge tests, HCU measurements, mocks |
 | [app/](app/) | Web app (Vite, React) |
-| [scripts/](scripts/) | End-to-end run and SDK setup |
+| [scripts/](scripts/) | End-to-end run, test-season deploy, keeper (`keeper.ts`, not yet run on chain) and SDK setup |
 | [docs/](docs/) | Spec, confidentiality, HCU |
 
 `finalize` takes at most 7 participants per transaction because of the 20M HCU limit.
