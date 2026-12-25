@@ -130,4 +130,4 @@ npx tsx scripts/e2e.ts --yes
 
 ## License
 
-The contract carries the `BSD-3-Clause-Clear` SPDX identifier. The repository has no license file yet.
+[BSD-3-Clause-Clear](LICENSE).
