@@ -2,6 +2,10 @@
   "name": "sealedseason",
   "private": true,
   "type": "module",
+  "scripts": {
+    "app": "vite --config app/vite.config.ts app",
+    "build:app": "vite build --config app/vite.config.ts app"
+  },
   "engines": {
     "node": ">=22"
   },

@@ -8,22 +8,37 @@ this file or checked by a test in `test/SealedSeason.t.sol`.
 "No" means no ACL on the handle (tests: `test_operatorCannotDecryptWeights`,
 `test_operatorHasNoAclOnSealedParametersBeforeReveal`, `test_strangerCannotDecryptTierOrPoints`,
 `test_userCannotDecryptPoints`, `test_userCanDecryptOwnBalAccTierAndAclSurvivesUpdates`).
+"No" is about decrypt access only. Values marked * can still be inferred after the reveal, see
+[What the total gives away](#what-the-total-gives-away).
 
 | Item | Everyone | User (own) | Operator | Stranger |
 |---|---|---|---|---|
 | weights w1..w3 | after reveal | no, after reveal | no (never ACL; knows only the public ranges), after reveal | no, after reveal |
 | caps c1,c2 / thresholds t1..t3 | after reveal | no, after reveal | knows them (it chose them) | no, after reveal |
-| deposit amount | no (token transfer amount is encrypted) | yes | no | no |
-| bal (balance) | no | yes | no | no |
-| acc | no | yes | no | no |
-| points P | no | no | no | no |
+| deposit amount | no* (token transfer amount is encrypted) | yes | no* | no* |
+| bal (balance) | no* | yes | no* | no* |
+| acc | no* | yes | no* | no* |
+| points P | no* | no* | no* | no* |
 | tier | no | yes (after each refresh) | no | no |
 | total | after reveal | after reveal | after reveal | after reveal |
-| reward | no | yes (after claim) | no | no |
+| reward | no* | yes (after claim) | no* | no* |
 | funded | after reveal | no | yes (the token allows the funder on the transferred amount) | after reveal |
 
-The user cannot decrypt P, so a user learns tiers only. After reveal the weights, caps, thresholds and total are
-public, and the user's reward is decryptable by the user, so a user can then back out their own P.
+The user cannot decrypt P, so before the reveal a user learns tiers only. After reveal the weights, caps,
+thresholds and total are public, and a user can decrypt their own acc, so they can then compute their own P.
+
+## What the total gives away
+
+`total` is the sum of all participants' P and is public after the reveal.
+
+- 2 participants: `total - own P` is the other's exact points.
+- 1 participant: `total` is their points.
+- More: all the others could collude and subtract their points to get the remaining one's.
+
+From exact points, with the weights and caps public and `checkins` and `held` public anyway, follow the reward
+and, when the target is under cap c1, their acc (balance x time). With the public transaction times, that gives
+roughly their deposit. Privacy after the reveal therefore depends on having enough independent participants.
+The finished test season had 2 participants, so this applies to it.
 
 ## Public leaks
 
@@ -32,6 +47,8 @@ public, and the user's reward is decryptable by the user, so a user can then bac
 - f2: `checkins[u]`, the public count of `refreshTier` calls.
 - f3: `held[u]`, whether the user has ever called `withdraw`.
 - Pool size (constructor), season window, epoch length, weight ranges.
+- The wrap amount: wrapping (shielding) USDC into cUSDC reveals that amount. A deposit equal to the amount just
+  wrapped is easy to guess.
 - The unwrap amount: unwrapping cUSDC to USDC at the token reveals that amount.
 - Token transfer events carry encrypted handles, not amounts.
 

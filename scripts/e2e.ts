@@ -123,8 +123,17 @@ async function main() {
   const write = (who: typeof op, label: string, functionName: string, args: unknown[] = []) =>
     send(label, who, who.walletClient.writeContract({ address: season!, abi, functionName, args }));
   const dec = async (who: typeof op, handle: Hex, contract: Address) => {
-    const r = await who.sdk.decryption.decryptValues([{ encryptedValue: handle, contractAddress: contract }]);
-    return BigInt(r[handle] as bigint);
+    // A new permit starts at the current second; the relayer can reject it as requestValidity, so retry shortly after.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const r = await who.sdk.decryption.decryptValues([{ encryptedValue: handle, contractAddress: contract }]);
+        return BigInt(r[handle] as bigint);
+      } catch (e) {
+        if (attempt === 4 || !/requestValidity/.test(errLine(e))) throw e;
+        console.log(`decrypt rejected (requestValidity), retry ${attempt}`);
+        await sleep(5000);
+      }
+    }
   };
   const refused = async (name: string, who: typeof op, handle: Hex) => {
     if (handle === zeroHash) { check(`${name} is refused`, false, "handle is uninitialized, test is vacuous"); return; }
@@ -171,6 +180,9 @@ async function main() {
       check(`0 ${name} cUSDC >= ${want}`, (await cBal(who)) >= want);
     }
   });
+
+  // Without cUSDC a deposit silently moves 0, so do not spend gas on a season that cannot pass.
+  if (log.checks.some((c) => !c.ok)) throw new Error("preconditions failed");
 
   await step("0 probe setOperator on cUSDC", async () => {
     const until = Number((await pc.getBlock()).timestamp) + 86400;
@@ -398,4 +410,5 @@ try {
   writeFileSync(file, JSON.stringify(log, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
   const failed = log.checks.filter((c) => !c.ok).length;
   console.log(`\n${log.checks.length - failed} PASS, ${failed} FAIL. Log: ${file}`);
+  process.exit(process.exitCode ?? 0); // the SDK keeps handles open, so Node would not exit on its own
 }
