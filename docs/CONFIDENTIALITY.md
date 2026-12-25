@@ -54,6 +54,8 @@ The finished test season had 2 participants, so this applies to it.
 
 ## Weight-probing math
 
+**Current limitation.** At realistic amounts the weights do not change payouts: `w1 * min(acc, c1)` is about 10^11 times a weight, the other two terms are about 10^3 at most, so `w1` cancels out of `P / total`. The bounds below are about reading the weights, not about money.
+
 A prober who can open positions sees one tier (0..3, 2 bits) per `refreshTier`, at most one refresh per epoch.
 
 - Per address, over E epochs, P is non-decreasing except for one drop when `held` flips (test:
@@ -65,7 +67,7 @@ A prober who can open positions sees one tier (0..3, 2 bits) per `refreshTier`, 
   ceil(24 / 6.8) = 4 address transcripts. This is an information bound, and it is optimistic for the prober: each
   tier flip is an inequality, not a free bit, and the prober also does not know c and t.
 - Test: `test_indistinguishableWeights` shows two weight vectors (3,500,2) and (4,500,2) that give the same tier
-  transcript 0,1,2,3,3 across 5 epochs while the payout differs. A tier transcript alone does not separate them.
+  transcript 0,1,2,3,3 across 5 epochs while the payout differs. A tier transcript alone does not separate them. The test uses dust-scale deposits; the payout difference does not carry over to realistic amounts.
 
 ## Honest limits
 

@@ -2,7 +2,7 @@
 
 # Sealed Season
 
-**A liquidity-mining vault whose reward formula stays encrypted until the season ends.**
+**A liquidity-mining vault with encrypted deposits and reward weights sealed until the season ends.**
 
 Deposit cUSDC, earn a share of a reward pool, take your principal back. Built with Zama FHE for BNB Smart Chain testnet.
 
@@ -16,6 +16,8 @@ Deposit cUSDC, earn a share of a reward pool, take your principal back. Built wi
 **Problem.** A points program with a public formula can be farmed: people optimise for the formula and drain the incentives. A hidden off-chain formula asks users to trust whoever holds it, and insiders can still use it.
 
 **Solution.** Sealed Season computes points on chain under fully homomorphic encryption. The weights are drawn at random on chain inside public ranges, and the contract never gives the operator permission to decrypt them. Deposits are encrypted too. After the season, the weights and the total are made public with a proof from Zama's key management service (KMS), checked on chain.
+
+> **Known flaw in the deployed contract.** The sealed weights do not change payouts. The balance term is in base units x seconds (about 10^11), while the check-in and hold terms are about 10^3 at most, so the first weight cancels out of `points / total` and the other two are negligible. In practice rewards are split by capped balance-time. A fix is being designed.
 
 ## How it works
 
@@ -35,17 +37,17 @@ P = w1·min(acc, c1) + (acc ≥ minAcc ? w2·min(c2, checkins) + (held ? w3 : 0)
 
 ## What is live today
 
-The full season loop has run once on BSC testnet with real FHE, using our own wallets and a 10-minute season. Tests run on the local `@fhevm/forge` cleartext stack, which checks logic and access rules but does no real encryption.
+The full season loop has run once on BSC testnet with real FHE, using our own wallets and a 10-minute season. No outside user has used it. Tests run on the local `@fhevm/forge` cleartext stack, which checks logic and access rules but does no real encryption.
 
 | Piece | Evidence |
 |---|---|
 | Vault contract | [contracts/SealedSeason.sol](contracts/SealedSeason.sol) |
 | 55 tests passing, including access-rule, reveal-proof and payout checks | `forge test` |
-| Indistinguishability example: two weight vectors give the same tier sequence but different payouts | `test_indistinguishableWeights` in [test/SealedSeason.t.sol](test/SealedSeason.t.sol) |
+| Indistinguishability example at dust-scale deposits only: two weight vectors give the same tier sequence but different payouts. It does not hold at realistic amounts (see the known flaw) | `test_indistinguishableWeights` in [test/SealedSeason.t.sol](test/SealedSeason.t.sol) |
 | HCU (FHE compute cost) per function, all under the per-transaction limits | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
 | Testnet run, 53 of 53 checks passed: deposit, refused decrypts, reveal with on-chain proof check, claim | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md), [scripts/e2e.ts](scripts/e2e.ts) |
 | Web app (join, my season, reveal and audit) | [sealed-season.vercel.app](https://sealed-season.vercel.app/), [app/](app/) |
-| Browser run with a real wallet: deposit, withdraw, decrypt balance and tier, claim, decrypt reward, verify reward | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
+| Browser run with a real wallet (the operator's own, the only participant): deposit, withdraw, decrypt balance and tier, claim, decrypt reward, verify reward | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
 | Test season contract on chain 97, source verified | [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) |
 
 **Not done yet**
@@ -82,6 +84,7 @@ Full table and leak math: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 
 - **Public:** participant addresses, timing of deposits, withdrawals and refreshes, check-in counts, whether someone has ever withdrawn, pool size, every amount wrapped (shielded) from USDC into cUSDC, and any amount unwrapped to USDC.
 - **Privacy after the reveal depends on having enough independent participants.** The total points become public, and each participant can compute their own. With 2 participants, total minus your own points is the other's exact points; from those follow their reward and, if they are under the cap c1, their balance-time, and with the public transaction times roughly their deposit. With 1 participant, the total is their points. With more, all the others could collude to do the same to the one left. The finished test season had 2 participants, so this applies to it.
+- **Weights currently have no effect on payouts** (see the known flaw above), so the probing bound below protects nothing yet.
 - **Weights can be partly probed.** With 5 epochs, one address sees at most 112 distinct tier sequences (6.8 bits). Several funded addresses can still learn the rough ordering of the weights.
 - **The operator can farm the caps,** because they chose them.
 - **Participant slots can be squatted:** a zero deposit takes one of the capped slots.

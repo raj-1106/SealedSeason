@@ -2,7 +2,7 @@
 
 ## End-to-end run, 2026-12-25
 
-53 checks passed, 0 failed (`scripts/e2e.ts`). A short test season with our own wallets, not a public season.
+53 checks passed, 0 failed (`scripts/e2e.ts`). A short test season with our own wallets, not a public season. The revealed weights did not affect the rewards: they follow capped balance-time (see the known flaw in the README).
 
 - Season contract: [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) ([source verified](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a#code))
 - Token (cUSDC mock): `0xbD875FBC6048461f703691793049Da082CeF9e78`
@@ -42,7 +42,7 @@ For testing the web app with our own wallets. 17:23:50 to 18:23:50 UTC, 10-minut
 - Deploy: [`0x586597bd8a8e4bbb776fe0335a7ff625fc82faf3fb1b32aa96003cb9aaa382c6`](https://testnet.bscscan.com/tx/0x586597bd8a8e4bbb776fe0335a7ff625fc82faf3fb1b32aa96003cb9aaa382c6)
 - Fund pool: [`0x88ebc351fad1e8fcc143fd47851eba945938a7c1cf4362a6f1f57cfc9fe983d4`](https://testnet.bscscan.com/tx/0x88ebc351fad1e8fcc143fd47851eba945938a7c1cf4362a6f1f57cfc9fe983d4)
 
-Result: one participant, our own wallet, using the hosted app. Deposit, withdraw, balance and tier decrypts, claim and reward decrypt (50 cUSDC, the whole pool) all worked, and "Verify my reward" matched the recomputed value. With one participant this says nothing about privacy after the reveal. Settled with `scripts/keeper.ts`:
+Result: one participant, the operator's own wallet, using the hosted app. Deposit, withdraw, balance and tier decrypts, claim and reward decrypt (50 cUSDC, the whole pool) all worked, and "Verify my reward" matched the recomputed value. With one participant this says nothing about privacy after the reveal. Settled with `scripts/keeper.ts`:
 
 - finalize: [`0x9d67370b2c0204e5678d444faa517c04c2d52c71b7dc7ec1fdf48b8712f7162b`](https://testnet.bscscan.com/tx/0x9d67370b2c0204e5678d444faa517c04c2d52c71b7dc7ec1fdf48b8712f7162b)
 - requestReveal: [`0xcb8a234255e123d7599da43f08971e9ae62e2bc96bdc5c7e0b5206487c6c92f1`](https://testnet.bscscan.com/tx/0xcb8a234255e123d7599da43f08971e9ae62e2bc96bdc5c7e0b5206487c6c92f1)
