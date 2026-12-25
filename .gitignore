@@ -5,3 +5,4 @@ node_modules/
 dependencies/
 logs/
 dist/
+PLAN.private.md

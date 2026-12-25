@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      # This repo uses git's SHA-256 object format; actions/checkout otherwise inits a SHA-1 repo and
+      # fails with "couldn't find remote ref" (actions/checkout issue 1843).
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # Before forge: OpenZeppelin confidential contracts resolve from node_modules.
+      - run: npm ci
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+
+      # dependencies/ is gitignored; soldeer.lock pins what gets installed.
+      - run: forge soldeer install
+
+      - run: forge test
+
+      - run: npx tsc -p .
