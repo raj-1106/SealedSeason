@@ -4,7 +4,7 @@
 
 53 checks passed, 0 failed (`scripts/e2e.ts`). A short test season with our own wallets, not a public season.
 
-- Season contract: [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) (source not verified on BscScan)
+- Season contract: [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) ([source verified](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a#code))
 - Token (cUSDC mock): `0xbD875FBC6048461f703691793049Da082CeF9e78`
 - Deposits: A 300 cUSDC, B 100 cUSDC. Pool: 50 cUSDC.
 - Revealed weights: 156, 15, 33 (each in [1, 257))
