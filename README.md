@@ -45,11 +45,11 @@ The full season loop has run once on BSC testnet with real FHE, using our own wa
 | HCU (FHE compute cost) per function, all under the per-transaction limits | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
 | Testnet run, 53 of 53 checks passed: deposit, refused decrypts, reveal with on-chain proof check, claim | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md), [scripts/e2e.ts](scripts/e2e.ts) |
 | Web app (join, my season, reveal and audit) | [sealed-season.vercel.app](https://sealed-season.vercel.app/), [app/](app/) |
+| Browser run with a real wallet: deposit, withdraw, decrypt balance and tier, claim, decrypt reward | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
 | Test season contract on chain 97, source verified | [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) |
 
 **Not done yet**
 
-- Testing the web app's wallet flow in a browser with a real wallet
 - A public season with outside users
 - Security audit
 
@@ -96,7 +96,7 @@ Full table and leak math: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 | [contracts/](contracts/) | `SealedSeason.sol`, one season per deployment |
 | [test/](test/) | Forge tests, HCU measurements, mocks |
 | [app/](app/) | Web app (Vite, React) |
-| [scripts/](scripts/) | End-to-end run, test-season deploy, keeper (`keeper.ts`, not yet run on chain) and SDK setup |
+| [scripts/](scripts/) | End-to-end run, test-season deploy, keeper (`keeper.ts`) and SDK setup |
 | [docs/](docs/) | Spec, confidentiality, HCU |
 
 `finalize` takes at most 7 participants per transaction because of the 20M HCU limit.
