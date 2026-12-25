@@ -44,7 +44,7 @@ The full season loop has run once on BSC testnet with real FHE, using our own wa
 | Indistinguishability example: two weight vectors give the same tier sequence but different payouts | `test_indistinguishableWeights` in [test/SealedSeason.t.sol](test/SealedSeason.t.sol) |
 | HCU (FHE compute cost) per function, all under the per-transaction limits | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
 | Testnet run, 53 of 53 checks passed: deposit, refused decrypts, reveal with on-chain proof check, claim | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md), [scripts/e2e.ts](scripts/e2e.ts) |
-| Web app (join, my season, reveal and audit): runs locally, not hosted | [app/](app/), `npm run app` |
+| Web app (join, my season, reveal and audit) | [sealed-season.vercel.app](https://sealed-season.vercel.app/), [app/](app/) |
 | Test season contract on chain 97 | [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) |
 
 **Not done yet**
@@ -56,7 +56,7 @@ The full season loop has run once on BSC testnet with real FHE, using our own wa
 
 ## Live deployment
 
-A finished test season is at [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) on chain 97; every transaction is listed in [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md). There is no hosted app. The vault uses these existing mock tokens:
+A finished test season is at [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) on chain 97; every transaction is listed in [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md). The web app is hosted at [sealed-season.vercel.app](https://sealed-season.vercel.app/) and shows this season by default. The vault uses these existing mock tokens:
 
 | Token | Address |
 |---|---|
