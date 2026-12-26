@@ -4,7 +4,7 @@
 
 **Lock or stay flexible, without knowing which pays more until the season ends.**
 
-A reward vault where deposits are encrypted and the two reward weights stay sealed, built with Zama FHE for BNB Smart Chain testnet. The code here is v2, which has run once on testnet with our own wallets.
+A reward vault where deposits are encrypted and the two reward weights stay sealed, built with Zama FHE for BNB Smart Chain testnet. The code here is v2, which has run on BSC testnet with our own wallets only.
 
 ![Solidity](https://img.shields.io/badge/Solidity-0.8.27-363636)
 ![Zama fhEVM](https://img.shields.io/badge/@fhevm%2Fsolidity-0.14.9-ffd208)
@@ -19,6 +19,8 @@ A reward vault where deposits are encrypted and the two reward weights stay seal
 **Solution.** Each deposit is split into a flexible part and a locked part. Both earn points for balance x time, each with its own weight. The weights are drawn at random on chain inside public ranges, stored encrypted, and the contract never gives anyone permission to decrypt them before the reveal. So a user choosing to give up liquidity does not know what it will pay. Tier probing can narrow this down (see [Trust and limitations](#trust-and-limitations)).
 
 **History.** In v1 the sealed weights did not change payouts, because one term was many orders of magnitude larger than the others. v2 replaces the formula.
+
+**Why FHE.** With commit-reveal or a private backend, someone has to know the weights during the season, and users have to trust that person not to use them. Here the weights are generated on chain already encrypted, so nobody can decrypt them before the reveal. The same contract computes rewards on encrypted deposits, so users do not have to publish their balances either. Tiers do leak some information about the weights (see [Trust and limitations](#trust-and-limitations)).
 
 ## How it works
 
