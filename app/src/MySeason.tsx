@@ -51,7 +51,7 @@ export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProp
 
       <ConnectSheet w={w}>
         <ReadError error={me.error} />
-        {d && !d.isParticipant && <div className="banner info" role="status">Not a participant yet. Deposit on the Join page.</div>}
+        {d && !d.isParticipant && <div className="banner info" role="status">{now >= end ? 'This wallet did not join this season.' : 'Not a participant yet. Deposit on the Join page.'}</div>}
       </ConnectSheet>
 
       {s && d?.isParticipant && (
