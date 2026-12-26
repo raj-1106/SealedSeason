@@ -176,7 +176,8 @@ npx tsx scripts/e2e.ts --yes                 # end-to-end run, about 25 minutes
 - [Confidentiality](docs/CONFIDENTIALITY.md)
 - [HCU costs](docs/HCU.md)
 - [Design record for v2](docs/DESIGN_V2.md)
-- [Testnet deployments (v1)](docs/DEPLOYMENTS.md)
+- [Testnet deployments](docs/DEPLOYMENTS.md)
+- [Path to mainnet](docs/MAINNET.md)
 
 ## License
 
