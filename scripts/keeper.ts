@@ -10,7 +10,7 @@ if (!isAddress(season ?? "") || !process.argv.includes("--yes")) {
 }
 const { makeSdk, need } = await import("./lib/sdk.ts");
 
-const BATCH = 7; // 8 users in one finalize exceeds the 20M HCU limit (docs/HCU.md)
+const BATCH = 6; // 7 users in one finalize exceed the 20M HCU limit (measured, see docs/HCU.md)
 const abi = parseAbi([
   "function end() view returns (uint64)",
   "function participantCount() view returns (uint256)",

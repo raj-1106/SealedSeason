@@ -5,13 +5,20 @@ import {FHE, ebool, euint8, euint64, euint128, externalEuint64} from "@fhevm/sol
 import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984.sol";
 
-/// @notice Confidential incentive vault over an ERC-7984 token. Users deposit encrypted amounts. Rewards from a
-/// pre-funded pool are split by points P = w1*min(acc,c1) + (acc >= minAcc ? w2*min(c2,checkins) + (held ? w3 : 0) : 0),
-/// where the weights w, caps c and thresholds t stay encrypted until the season is over. The operator never gets ACL on the
-/// weights, which are drawn on-chain in public ranges. Unaudited.
-/// @dev Units: `acc` is token base units x seconds. Overflow limit, not enforced: a user's balance x season length
-/// must stay below 2^64. A wrapped acc can only lower that user's own points because `min(acc, c1)` bounds them.
-/// The constructor guarantees maxParticipants * (max points per user) < 2^64, so the total cannot overflow.
+/// @notice Confidential incentive vault over an ERC-7984 token. Users deposit encrypted amounts and split each deposit
+/// into a flexible part (withdrawable during the season) and a locked part (held until claim). Rewards from a
+/// pre-funded pool are split by points P = wF * (min(accF, maxAcc) >> 10) + wL * (min(accL, maxAcc) >> 10), where the
+/// weights w and tier thresholds t stay encrypted until the season is over. The operator never gets ACL on the
+/// weights, which are drawn on-chain in public ranges: wF in [256,768), wL in [384,1408). Unaudited.
+/// @dev Units: `accF`, `accL` and `maxAcc` are token base units x seconds, accrued exactly on every touch
+/// (acc += part * dt). The coarse unit of 1024 seconds is applied only at scoring, with a shift: accruing in coarse
+/// units would either drop the remainder on each touch or, if it were carried up, give a full unit of credit for a
+/// much shorter hold, which the same capital could collect again in other wallets.
+/// Overflow: points are bounded by the constructor, which guarantees
+/// maxParticipants * (max wF + max wL) * (maxAcc >> 10) < 2^64, so neither a user's points nor the total can
+/// overflow. The raw acc is balance x seconds in uint64 and is not checked (the token's supply is uint64, so one part
+/// can be large enough to wrap it). Wrapping reduces acc mod 2^64, which is never more than the true value, so it can
+/// only lower that user's own points, and `min(acc, maxAcc)` still bounds them.
 contract SealedSeason is ZamaBscConfig {
     IERC7984 public immutable token;
     address public immutable operator;
@@ -20,13 +27,14 @@ contract SealedSeason is ZamaBscConfig {
     uint64 public immutable epochLen;
     uint64 public immutable pool;
     uint64 public immutable numEpochs;
-    uint64 public immutable minAcc;
-    uint64 public immutable maxC1;
+    uint64 public immutable maxAcc;
     uint32 public immutable maxParticipants;
+    uint64 public constant WF_BASE = 256;
+    uint64 public constant WF_RANGE = 512;
+    uint64 public constant WL_BASE = 384;
+    uint64 public constant WL_RANGE = 1024;
+    uint8 public constant ACC_SHIFT = 10;
     uint256 public constant RESCUE_DELAY = 7 days;
-
-    uint64[3] public base;
-    uint8[3] public k;
 
     bool public setupDone;
     bool public poolFunded;
@@ -38,27 +46,25 @@ contract SealedSeason is ZamaBscConfig {
     uint256 public finalizedCount;
 
     mapping(address => bool) public isParticipant;
-    mapping(address => bool) public held;
     mapping(address => bool) public finalized;
     mapping(address => bool) public claimed;
-    mapping(address => uint64) public checkins;
     mapping(address => uint64) public lastRefreshEpoch; // epoch + 1, 0 = never
 
     mapping(address => uint64) private _last;
-    mapping(address => euint64) private _bal;
-    mapping(address => euint64) private _acc;
+    mapping(address => euint64) private _flex;
+    mapping(address => euint64) private _locked;
+    mapping(address => euint64) private _accF;
+    mapping(address => euint64) private _accL;
     mapping(address => euint8) private _tier;
     mapping(address => euint64) private _points;
     mapping(address => euint64) private _reward;
 
-    euint64[3] private _w;
-    euint64[2] private _c;
+    euint64[2] private _w;
     euint64[3] private _t;
     euint64 private _total;
     euint64 private _funded;
 
-    uint64[3] public revealedWeights;
-    uint64[2] public revealedCaps;
+    uint64[2] public revealedWeights;
     uint64[3] public revealedThresholds;
     uint64 public totalClear;
     uint64 public fundedClear;
@@ -70,7 +76,7 @@ contract SealedSeason is ZamaBscConfig {
     event TierRefreshed(address indexed user, uint64 epoch);
     event Finalized(address indexed user);
     event RevealRequested();
-    event Revealed(uint64[3] weights, uint64 total);
+    event Revealed(uint64[2] weights, uint64 total);
     event Claimed(address indexed user);
     event EmergencyWithdrawn(address indexed user);
 
@@ -119,26 +125,15 @@ contract SealedSeason is ZamaBscConfig {
         uint64 end_,
         uint64 epochLen_,
         uint64 pool_,
-        uint64[3] memory base_,
-        uint8[3] memory k_,
-        uint64 minAcc_,
-        uint64 maxC1_,
+        uint64 maxAcc_,
         uint32 maxParticipants_
     ) {
         if (token_ == address(0) || start_ >= end_ || epochLen_ == 0 || (end_ - start_) % epochLen_ != 0 || pool_ == 0
-            || minAcc_ == 0) {
+            || maxAcc_ >> ACC_SHIFT == 0) {
             revert BadConfig();
         }
-        for (uint256 i; i < 3; ++i) {
-            if (base_[i] == 0 || k_[i] == 0 || k_[i] > 16) revert BadConfig();
-            // base + rand must not wrap in uint64 (matters when maxC1_ == 0 leaves perUserMax small)
-            if (uint256(base_[i]) + (uint256(1) << k_[i]) - 1 >= 2 ** 64) revert BadConfig();
-        }
-        uint64 numEpochs_ = (end_ - start_) / epochLen_;
-        // largest weight (base + 2^k - 1) times its largest term, summed: the most points one user can hold
-        uint256 perUserMax = (uint256(base_[0]) + (uint256(1) << k_[0]) - 1) * maxC1_
-            + (uint256(base_[1]) + (uint256(1) << k_[1]) - 1) * numEpochs_
-            + (uint256(base_[2]) + (uint256(1) << k_[2]) - 1);
+        // largest wF plus largest wL, times the largest scored term: the most points one user can hold
+        uint256 perUserMax = uint256(WF_BASE + WF_RANGE - 1 + WL_BASE + WL_RANGE - 1) * (maxAcc_ >> ACC_SHIFT);
         if (maxParticipants_ == 0 || uint256(maxParticipants_) * perUserMax >= 2 ** 64) revert BadConfig();
         token = IERC7984(token_);
         operator = msg.sender;
@@ -146,38 +141,27 @@ contract SealedSeason is ZamaBscConfig {
         end = end_;
         epochLen = epochLen_;
         pool = pool_;
-        numEpochs = numEpochs_;
-        minAcc = minAcc_;
-        maxC1 = maxC1_;
+        numEpochs = (end_ - start_) / epochLen_;
+        maxAcc = maxAcc_;
         maxParticipants = maxParticipants_;
-        base = base_;
-        k = k_;
     }
 
     // ---- operator ----
 
-    /// @notice Store the encrypted caps and thresholds and draw the weights. Once, before the season starts.
-    function setup(
-        externalEuint64[2] calldata caps,
-        externalEuint64[3] calldata thresholds,
-        bytes calldata proof
-    ) external onlyOperator beforeStart {
+    /// @notice Store the encrypted tier thresholds (in points) and draw the weights. Once, before the season starts.
+    function setup(externalEuint64[3] calldata thresholds, bytes calldata proof) external onlyOperator beforeStart {
         if (setupDone) revert AlreadySetup();
         setupDone = true;
 
-        euint64[3] memory w = _drawWeights();
-        for (uint256 i; i < 3; ++i) {
+        euint64[2] memory w = _drawWeights();
+        for (uint256 i; i < 2; ++i) {
             FHE.allowThis(w[i]);
             _w[i] = w[i];
+        }
+        for (uint256 i; i < 3; ++i) {
             euint64 t = FHE.fromExternal(thresholds[i], proof);
             FHE.allowThis(t);
             _t[i] = t;
-        }
-        for (uint256 i; i < 2; ++i) {
-            euint64 c = FHE.fromExternal(caps[i], proof);
-            if (i == 0) c = FHE.min(c, maxC1);
-            FHE.allowThis(c);
-            _c[i] = c;
         }
         euint64 total = FHE.asEuint64(0);
         FHE.allowThis(total);
@@ -185,11 +169,10 @@ contract SealedSeason is ZamaBscConfig {
         emit Setup();
     }
 
-    /// @dev Weights are never allowed to anyone but this contract. Overridden in tests only.
-    function _drawWeights() internal virtual returns (euint64[3] memory w) {
-        for (uint256 i; i < 3; ++i) {
-            w[i] = FHE.add(FHE.randEuint64(uint64(1) << k[i]), base[i]);
-        }
+    /// @dev [wF, wL]. Never allowed to anyone but this contract. Overridden in tests only.
+    function _drawWeights() internal virtual returns (euint64[2] memory w) {
+        w[0] = FHE.add(FHE.randEuint64(WF_RANGE), WF_BASE);
+        w[1] = FHE.add(FHE.randEuint64(WL_RANGE), WL_BASE);
     }
 
     /// @notice Pull `pool` from the operator. The operator must have called token.setOperator(this, until). If the
@@ -209,43 +192,43 @@ contract SealedSeason is ZamaBscConfig {
 
     // ---- user ----
 
-    /// @notice Deposit an encrypted amount. The caller must have called token.setOperator(this, until).
-    function deposit(externalEuint64 amount, bytes calldata proof) external inWindow {
+    /// @notice Deposit an encrypted amount and ask for `lockedRequest` of it to be locked until claim. `proof` covers
+    /// both inputs, in that order. The locked part is min(lockedRequest, amount received), the rest is flexible.
+    /// The caller must have called token.setOperator(this, until).
+    function deposit(externalEuint64 amount, externalEuint64 lockedRequest, bytes calldata proof) external inWindow {
         if (!setupDone || !poolFunded) revert NotReady();
         euint64 x = FHE.fromExternal(amount, proof);
+        euint64 want = FHE.fromExternal(lockedRequest, proof);
 
-        euint64 bal;
         if (!isParticipant[msg.sender]) {
             if (participants.length >= maxParticipants) revert ParticipantCapReached();
             isParticipant[msg.sender] = true;
-            held[msg.sender] = true;
             participants.push(msg.sender);
             _last[msg.sender] = uint64(block.timestamp);
-            bal = FHE.asEuint64(0);
-            euint64 acc = FHE.asEuint64(0);
-            FHE.allowThis(acc);
-            FHE.allow(acc, msg.sender);
-            _acc[msg.sender] = acc;
+            euint64 zero = FHE.asEuint64(0);
+            _store(_flex, msg.sender, zero);
+            _store(_locked, msg.sender, zero);
+            _store(_accF, msg.sender, zero);
+            _store(_accL, msg.sender, zero);
         } else {
             _accrue(msg.sender);
-            bal = _bal[msg.sender];
         }
 
         FHE.allowTransient(x, address(token));
         euint64 got = token.confidentialTransferFrom(msg.sender, address(this), x);
-        bal = FHE.add(bal, got);
-        _setBal(msg.sender, bal);
+        euint64 lockAmt = FHE.min(want, got);
+        _store(_locked, msg.sender, FHE.add(_locked[msg.sender], lockAmt));
+        _store(_flex, msg.sender, FHE.add(_flex[msg.sender], FHE.sub(got, lockAmt)));
         emit Deposited(msg.sender);
     }
 
-    /// @notice Withdraw up to `amount`; larger requests clamp to the balance. Any withdraw clears `held`.
+    /// @notice Withdraw up to `amount` from the flexible part; larger requests clamp to it. The locked part stays.
     function withdraw(externalEuint64 amount, bytes calldata proof) external inWindow onlyParticipant {
         euint64 x = FHE.fromExternal(amount, proof);
         _accrue(msg.sender);
-        euint64 bal = _bal[msg.sender];
-        euint64 y = FHE.select(FHE.le(x, bal), x, bal);
-        _setBal(msg.sender, FHE.sub(bal, y));
-        held[msg.sender] = false;
+        euint64 flex = _flex[msg.sender];
+        euint64 y = FHE.select(FHE.le(x, flex), x, flex);
+        _store(_flex, msg.sender, FHE.sub(flex, y));
 
         FHE.allowTransient(y, address(token));
         token.confidentialTransfer(msg.sender, y);
@@ -258,7 +241,6 @@ contract SealedSeason is ZamaBscConfig {
         if (lastRefreshEpoch[msg.sender] == e + 1) revert AlreadyRefreshed();
         lastRefreshEpoch[msg.sender] = e + 1;
         _accrue(msg.sender);
-        checkins[msg.sender] += 1;
 
         euint64 p = _score(msg.sender);
         euint8 tier = FHE.asEuint8(FHE.ge(p, _t[0]));
@@ -305,17 +287,17 @@ contract SealedSeason is ZamaBscConfig {
         emit RevealRequested();
     }
 
-    /// @notice Handles in reveal order: w1,w2,w3,c1,c2,t1,t2,t3,total,funded.
+    /// @notice Handles in reveal order: wF,wL,t1,t2,t3,total,funded.
     function revealHandles() public view returns (bytes32[] memory hs) {
-        hs = new bytes32[](10);
-        for (uint256 i; i < 3; ++i) {
+        hs = new bytes32[](7);
+        for (uint256 i; i < 2; ++i) {
             hs[i] = euint64.unwrap(_w[i]);
-            hs[5 + i] = euint64.unwrap(_t[i]);
         }
-        hs[3] = euint64.unwrap(_c[0]);
-        hs[4] = euint64.unwrap(_c[1]);
-        hs[8] = euint64.unwrap(_total);
-        hs[9] = euint64.unwrap(_funded);
+        for (uint256 i; i < 3; ++i) {
+            hs[2 + i] = euint64.unwrap(_t[i]);
+        }
+        hs[5] = euint64.unwrap(_total);
+        hs[6] = euint64.unwrap(_funded);
     }
 
     /// @notice Publish the KMS-signed cleartexts of `revealHandles()`. Once.
@@ -325,21 +307,21 @@ contract SealedSeason is ZamaBscConfig {
         FHE.checkSignatures(revealHandles(), cleartexts, proof);
         revealed = true;
 
-        uint64[10] memory v = abi.decode(cleartexts, (uint64[10]));
-        for (uint256 i; i < 3; ++i) {
+        uint64[7] memory v = abi.decode(cleartexts, (uint64[7]));
+        for (uint256 i; i < 2; ++i) {
             revealedWeights[i] = v[i];
-            revealedThresholds[i] = v[5 + i];
         }
-        revealedCaps[0] = v[3];
-        revealedCaps[1] = v[4];
-        totalClear = v[8];
-        fundedClear = v[9];
+        for (uint256 i; i < 3; ++i) {
+            revealedThresholds[i] = v[2 + i];
+        }
+        totalClear = v[5];
+        fundedClear = v[6];
 
         rewardsEnabled = fundedClear == pool && totalClear > 0;
         emit Revealed(revealedWeights, totalClear);
     }
 
-    /// @notice Return principal and, if rewards are enabled, floor(P * pool / total).
+    /// @notice Return both parts of the principal and, if rewards are enabled, floor(P * pool / total).
     function claim() external onlyParticipant {
         if (!revealed) revert NotRevealed();
         if (claimed[msg.sender]) revert AlreadyClaimed();
@@ -356,25 +338,23 @@ contract SealedSeason is ZamaBscConfig {
         FHE.allow(reward, msg.sender);
         _reward[msg.sender] = reward;
 
-        euint64 payout = FHE.add(reward, _bal[msg.sender]);
-        _setBal(msg.sender, FHE.asEuint64(0));
+        euint64 payout = FHE.add(reward, _takePrincipal(msg.sender));
         FHE.allowTransient(payout, address(token));
         token.confidentialTransfer(msg.sender, payout);
         emit Claimed(msg.sender);
     }
 
     /// @notice Escape hatch if the reveal never happens: from end + RESCUE_DELAY, a participant who has not claimed
-    /// gets their principal back and forfeits the reward. Reverts once the reveal is submitted (use `claim`).
+    /// gets both parts of their principal back and forfeits the reward. Reverts once the reveal is submitted (use `claim`).
     function emergencyWithdraw() external onlyParticipant {
         if (revealed) revert AlreadyRevealed();
         if (block.timestamp < uint256(end) + RESCUE_DELAY) revert RescueNotOpen();
         if (claimed[msg.sender]) revert AlreadyClaimed();
         claimed[msg.sender] = true;
 
-        euint64 bal = _bal[msg.sender];
-        _setBal(msg.sender, FHE.asEuint64(0));
-        FHE.allowTransient(bal, address(token));
-        token.confidentialTransfer(msg.sender, bal);
+        euint64 principal = _takePrincipal(msg.sender);
+        FHE.allowTransient(principal, address(token));
+        token.confidentialTransfer(msg.sender, principal);
         emit EmergencyWithdrawn(msg.sender);
     }
 
@@ -389,12 +369,20 @@ contract SealedSeason is ZamaBscConfig {
         return participants.length;
     }
 
-    function balanceHandle(address u) external view returns (euint64) {
-        return _bal[u];
+    function flexHandle(address u) external view returns (euint64) {
+        return _flex[u];
     }
 
-    function accHandle(address u) external view returns (euint64) {
-        return _acc[u];
+    function lockedHandle(address u) external view returns (euint64) {
+        return _locked[u];
+    }
+
+    function accFHandle(address u) external view returns (euint64) {
+        return _accF[u];
+    }
+
+    function accLHandle(address u) external view returns (euint64) {
+        return _accL[u];
     }
 
     function tierHandle(address u) external view returns (euint8) {
@@ -423,28 +411,34 @@ contract SealedSeason is ZamaBscConfig {
 
     // ---- internal ----
 
-    /// @dev acc += bal * dt up to min(now, end). Handles are re-granted to this contract and the user on update.
+    /// @dev acc += part * dt up to min(now, end), for both parts.
     function _accrue(address u) internal {
         uint64 nowT = uint64(block.timestamp < end ? block.timestamp : end);
         uint64 dt = nowT - _last[u];
         if (dt == 0) return;
         _last[u] = nowT;
-        euint64 acc = FHE.add(_acc[u], FHE.mul(_bal[u], dt));
-        FHE.allowThis(acc);
-        FHE.allow(acc, u);
-        _acc[u] = acc;
+        _store(_accF, u, FHE.add(_accF[u], FHE.mul(_flex[u], dt)));
+        _store(_accL, u, FHE.add(_accL[u], FHE.mul(_locked[u], dt)));
     }
 
-    function _setBal(address u, euint64 bal) internal {
-        FHE.allowThis(bal);
-        FHE.allow(bal, u);
-        _bal[u] = bal;
+    /// @dev Handles are granted to this contract and the user on every update.
+    function _store(mapping(address => euint64) storage m, address u, euint64 v) internal {
+        FHE.allowThis(v);
+        FHE.allow(v, u);
+        m[u] = v;
     }
 
-    function _score(address u) internal returns (euint64 p) {
-        p = FHE.mul(_w[0], FHE.min(_acc[u], _c[0]));
-        euint64 g = FHE.mul(_w[1], FHE.min(_c[1], checkins[u]));
-        if (held[u]) g = FHE.add(g, _w[2]);
-        p = FHE.add(p, FHE.select(FHE.ge(_acc[u], minAcc), g, FHE.asEuint64(0)));
+    /// @dev Zeroes both parts and returns their sum.
+    function _takePrincipal(address u) internal returns (euint64 principal) {
+        principal = FHE.add(_flex[u], _locked[u]);
+        euint64 zero = FHE.asEuint64(0);
+        _store(_flex, u, zero);
+        _store(_locked, u, zero);
+    }
+
+    function _score(address u) internal returns (euint64) {
+        euint64 f = FHE.shr(FHE.min(_accF[u], maxAcc), ACC_SHIFT);
+        euint64 l = FHE.shr(FHE.min(_accL[u], maxAcc), ACC_SHIFT);
+        return FHE.add(FHE.mul(_w[0], f), FHE.mul(_w[1], l));
     }
 }

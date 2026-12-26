@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity ^0.8.27;
 
+import {console2} from "forge-std/console2.sol";
+import {stdMath} from "forge-std/StdMath.sol";
 import {TestFhevm} from "@fhevm/forge/TestFhevm.sol";
 import {EncryptedInput} from "@fhevm/forge/LibEncryptedInput.sol";
 import {Plaintexts} from "@fhevm/forge/LibPlaintexts.sol";
@@ -9,25 +11,23 @@ import {euint8, euint64, externalEuint64} from "encrypted-types/EncryptedTypes.s
 import {SealedSeason} from "../contracts/SealedSeason.sol";
 import {MockCUSDC} from "./mocks/MockCUSDC.sol";
 import {FixedWeightSeason} from "./mocks/FixedWeightSeason.sol";
+import {DrawWeightsSeason} from "./mocks/DrawWeightsSeason.sol";
 
-/// @dev Shared fixture. Default season: 5 daily epochs, pool 1000 cUSDC (6 decimals), weights from the real
-/// randEuint64 mock in [4,12). Caps c1 = 1e14 (acc units: base units x seconds), c2 = 3 check-ins.
+/// @dev Shared fixture. Default season: 4 daily epochs, pool 1000 cUSDC (6 decimals), weights from the real
+/// randEuint64 mock. maxAcc, maxParticipants and thresholds are the public preset's (thresholds in points).
 abstract contract SealedSeasonHarness is TestFhevm {
     uint64 constant T0 = 1_000_000;
     uint64 constant S = T0 + 10_000;
     uint64 constant L = 1 days;
-    uint64 constant N = 5;
+    uint64 constant N = 4;
     uint64 constant E = S + N * L;
     uint64 constant POOL = 1_000e6;
     uint48 constant UNTIL = type(uint48).max;
-    uint64 constant C1 = 1e14;
-    uint64 constant C2 = 3;
-    uint64 constant T_1 = 1e14;
-    uint64 constant T_2 = 5e14;
-    uint64 constant T_3 = 1e15;
-    uint64 constant MIN_ACC = 1_000;
-    uint64 constant MAX_C1 = 1e14;
-    uint32 constant MAX_P = 100;
+    uint64 constant T_1 = 5e12;
+    uint64 constant T_2 = 6e13;
+    uint64 constant T_3 = 2.4e14;
+    uint64 constant MAX_ACC = 1.6e16;
+    uint32 constant MAX_P = 500;
 
     MockCUSDC token;
     SealedSeason season;
@@ -38,7 +38,6 @@ abstract contract SealedSeasonHarness is TestFhevm {
     Account stranger;
 
     struct SetupArgs {
-        externalEuint64[2] caps;
         externalEuint64[3] thr;
         bytes proof;
     }
@@ -62,29 +61,17 @@ abstract contract SealedSeasonHarness is TestFhevm {
     // ---- fixture helpers ----
 
     function _newSeason() internal returns (SealedSeason s) {
-        s = _newSeasonWith(MIN_ACC, MAX_C1, MAX_P);
+        s = _newSeasonWith(MAX_ACC, MAX_P);
     }
 
-    function _newSeasonWith(uint64 minAcc, uint64 maxC1, uint32 maxP) internal returns (SealedSeason s) {
+    function _newSeasonWith(uint64 maxAcc, uint32 maxP) internal returns (SealedSeason s) {
         vm.prank(op.addr);
-        s = new SealedSeason(address(token), S, E, L, POOL, [uint64(4), 4, 4], [uint8(3), 3, 3], minAcc, maxC1, maxP);
+        s = new SealedSeason(address(token), S, E, L, POOL, maxAcc, maxP);
     }
 
-    function _newFixed(uint64 epochLen, uint64 pool, uint64[3] memory w) internal returns (FixedWeightSeason s) {
+    function _newFixed(uint64 epochLen, uint64 pool, uint64[2] memory w) internal returns (FixedWeightSeason s) {
         vm.prank(op.addr);
-        s = new FixedWeightSeason(
-            address(token),
-            S,
-            S + N * epochLen,
-            epochLen,
-            pool,
-            [uint64(1), 1, 1],
-            [uint8(1), 1, 1],
-            w,
-            MIN_ACC,
-            MAX_C1,
-            MAX_P
-        );
+        s = new FixedWeightSeason(address(token), S, S + N * epochLen, epochLen, pool, w, MAX_ACC, MAX_P);
     }
 
     function _approve(SealedSeason s) internal {
@@ -95,26 +82,20 @@ abstract contract SealedSeasonHarness is TestFhevm {
         }
     }
 
-    function _args(SealedSeason s, uint64 c1, uint64 c2, uint64 t1, uint64 t2, uint64 t3)
-        internal
-        returns (SetupArgs memory a)
-    {
-        EncryptedInput memory e = encryptValues(
-            tvUint64(c1), tvUint64(c2), tvUint64(t1), tvUint64(t2), tvUint64(t3), address(s), op.addr
-        );
-        a.caps = [e.externalEuint64At(0), e.externalEuint64At(1)];
-        a.thr = [e.externalEuint64At(2), e.externalEuint64At(3), e.externalEuint64At(4)];
+    function _args(SealedSeason s, uint64 t1, uint64 t2, uint64 t3) internal returns (SetupArgs memory a) {
+        EncryptedInput memory e = encryptValues(tvUint64(t1), tvUint64(t2), tvUint64(t3), address(s), op.addr);
+        a.thr = [e.externalEuint64At(0), e.externalEuint64At(1), e.externalEuint64At(2)];
         a.proof = e.inputProof();
     }
 
-    function _setup(SealedSeason s, uint64 c1, uint64 c2, uint64 t1, uint64 t2, uint64 t3) internal {
-        SetupArgs memory a = _args(s, c1, c2, t1, t2, t3);
+    function _setup(SealedSeason s, uint64 t1, uint64 t2, uint64 t3) internal {
+        SetupArgs memory a = _args(s, t1, t2, t3);
         vm.prank(op.addr);
-        s.setup(a.caps, a.thr, a.proof);
+        s.setup(a.thr, a.proof);
     }
 
     function _setup(SealedSeason s) internal {
-        _setup(s, C1, C2, T_1, T_2, T_3);
+        _setup(s, T_1, T_2, T_3);
     }
 
     function _fund(SealedSeason s) internal {
@@ -128,10 +109,23 @@ abstract contract SealedSeasonHarness is TestFhevm {
         _fund(s);
     }
 
-    function _dep(SealedSeason s, Account memory a, uint64 amt) internal {
-        (externalEuint64 h, bytes memory p) = encryptUint64(amt, address(s), a.addr);
+    function _enc(SealedSeason s, Account memory a, uint64 amt, uint64 lockReq)
+        internal
+        returns (externalEuint64 h, externalEuint64 l, bytes memory p)
+    {
+        EncryptedInput memory e = encryptValues(tvUint64(amt), tvUint64(lockReq), address(s), a.addr);
+        return (e.externalEuint64At(0), e.externalEuint64At(1), e.inputProof());
+    }
+
+    function _dep(SealedSeason s, Account memory a, uint64 amt, uint64 lockReq) internal {
+        (externalEuint64 h, externalEuint64 l, bytes memory p) = _enc(s, a, amt, lockReq);
         vm.prank(a.addr);
-        s.deposit(h, p);
+        s.deposit(h, l, p);
+    }
+
+    /// @dev All flexible.
+    function _dep(SealedSeason s, Account memory a, uint64 amt) internal {
+        _dep(s, a, amt, 0);
     }
 
     function _wd(SealedSeason s, Account memory a, uint64 amt) internal {
@@ -181,6 +175,26 @@ abstract contract SealedSeasonHarness is TestFhevm {
         return decrypt(h, address(s), a.key);
     }
 
+    function _flex(SealedSeason s, Account memory a) internal returns (uint64) {
+        return _d(s, s.flexHandle(a.addr), a);
+    }
+
+    function _locked(SealedSeason s, Account memory a) internal returns (uint64) {
+        return _d(s, s.lockedHandle(a.addr), a);
+    }
+
+    function _accF(SealedSeason s, Account memory a) internal returns (uint64) {
+        return _d(s, s.accFHandle(a.addr), a);
+    }
+
+    function _accL(SealedSeason s, Account memory a) internal returns (uint64) {
+        return _d(s, s.accLHandle(a.addr), a);
+    }
+
+    function _reward(SealedSeason s, Account memory a) internal returns (uint64) {
+        return _d(s, s.rewardHandle(a.addr), a);
+    }
+
     function _allowed(euint64 h, address who) internal view returns (bool) {
         return ICleartextACL(ACL_ADDRESS).isAllowed(euint64.unwrap(h), who);
     }
@@ -198,14 +212,20 @@ abstract contract SealedSeasonHarness is TestFhevm {
         return decrypt(h, c, k);
     }
 
-    /// @dev Points recomputed in plain Solidity from the revealed parameters and the user's decrypted acc.
-    function _expectedP(SealedSeason s, Account memory a) internal returns (uint256 p) {
-        uint256 acc = _d(s, s.accHandle(a.addr), a);
-        uint256 f1 = acc < s.revealedCaps(0) ? acc : s.revealedCaps(0);
-        uint256 ci = s.checkins(a.addr);
-        uint256 f2 = ci < s.revealedCaps(1) ? ci : s.revealedCaps(1);
-        p = s.revealedWeights(0) * f1;
-        if (acc >= s.minAcc()) p += s.revealedWeights(1) * f2 + (s.held(a.addr) ? s.revealedWeights(2) : 0);
+    /// @dev The formula in plain Solidity: wF * (min(accF, maxAcc) >> 10) + wL * (min(accL, maxAcc) >> 10).
+    function _formula(uint256 wF, uint256 wL, uint256 accF, uint256 accL, uint256 maxAcc)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 f = accF < maxAcc ? accF : maxAcc;
+        uint256 l = accL < maxAcc ? accL : maxAcc;
+        return wF * (f >> 10) + wL * (l >> 10);
+    }
+
+    /// @dev Points recomputed from the revealed weights and the user's decrypted acc.
+    function _expectedP(SealedSeason s, Account memory a) internal returns (uint256) {
+        return _formula(s.revealedWeights(0), s.revealedWeights(1), _accF(s, a), _accL(s, a), s.maxAcc());
     }
 }
 
@@ -215,7 +235,7 @@ contract SealedSeasonTest is SealedSeasonHarness {
     function test_happyPath_realWeights_rewardsMatchFormula() public {
         _ready(season);
         vm.warp(S);
-        _dep(season, alice, 300e6);
+        _dep(season, alice, 300e6, 100e6);
         vm.warp(S + 12 hours);
         _refresh(season, alice);
         vm.warp(S + 1 days);
@@ -223,12 +243,7 @@ contract SealedSeasonTest is SealedSeasonHarness {
         vm.warp(S + 1 days + 12 hours);
         _refresh(season, alice);
         _refresh(season, bob);
-        vm.warp(S + 2 days + 12 hours);
-        _refresh(season, alice);
-        _refresh(season, bob);
         vm.warp(S + 3 days + 12 hours);
-        _refresh(season, alice);
-        vm.warp(S + 4 days + 12 hours);
         _refresh(season, alice);
 
         _reveal(season);
@@ -236,16 +251,17 @@ contract SealedSeasonTest is SealedSeasonHarness {
         assertTrue(season.rewardsEnabled());
         assertEq(season.fundedClear(), POOL);
 
+        assertEq(_accF(season, alice), 200e6 * uint256(4 days));
+        assertEq(_accL(season, alice), 100e6 * uint256(4 days));
+        assertEq(_accF(season, bob), 100e6 * uint256(3 days));
+        assertEq(_accL(season, bob), 0);
+
         uint256 pA = _expectedP(season, alice);
         uint256 pB = _expectedP(season, bob);
         assertGt(pA, 0);
         assertGt(pB, 0);
         assertEq(pA + pB, season.totalClear());
 
-        uint64 prinA = _d(season, season.balanceHandle(alice.addr), alice);
-        uint64 prinB = _d(season, season.balanceHandle(bob.addr), bob);
-        assertEq(prinA, 300e6);
-        assertEq(prinB, 100e6);
         uint64 balA = _tokBal(alice);
         uint64 balB = _tokBal(bob);
 
@@ -254,28 +270,301 @@ contract SealedSeasonTest is SealedSeasonHarness {
 
         uint256 expA = pA * POOL / season.totalClear();
         uint256 expB = pB * POOL / season.totalClear();
-        assertEq(_d(season, season.rewardHandle(alice.addr), alice), expA);
-        assertEq(_d(season, season.rewardHandle(bob.addr), bob), expB);
-        assertEq(_tokBal(alice), balA + expA + prinA);
-        assertEq(_tokBal(bob), balB + expB + prinB);
-        assertEq(_d(season, season.balanceHandle(alice.addr), alice), 0);
+        assertEq(_reward(season, alice), expA);
+        assertEq(_reward(season, bob), expB);
+        assertEq(_tokBal(alice), balA + expA + 300e6);
+        assertEq(_tokBal(bob), balB + expB + 100e6);
+        assertEq(_flex(season, alice), 0);
+        assertEq(_locked(season, alice), 0);
+    }
+
+    // ---- the sealed weights change payouts at real scale ----
+
+    /// @dev 4-day season, 100 cUSDC each, alice 75/25 flexible/locked and bob 25/75.
+    function _realScale(uint64 wF, uint64 wL) internal returns (uint64 rA, uint64 rB) {
+        vm.warp(T0);
+        FixedWeightSeason s = _newFixed(L, 50e6, [wF, wL]);
+        _approve(s);
+        _ready(s);
+        vm.warp(S);
+        _dep(s, alice, 100e6, 25e6);
+        _dep(s, bob, 100e6, 75e6);
+        _reveal(s);
+        _claim(s, alice);
+        _claim(s, bob);
+        rA = _reward(s, alice);
+        rB = _reward(s, bob);
+    }
+
+    /// @dev The floor of the pro-rata share of the 50 cUSDC pool.
+    function _share(uint256 p, uint256 other) internal pure returns (uint256) {
+        return p * 50e6 / (p + other);
+    }
+
+    function test_realScale_weightsChangePayoutByMoreThanFivePercent() public {
+        (uint64 a1, uint64 b1) = _realScale(600, 500);
+        (uint64 a2, uint64 b2) = _realScale(300, 1200);
+        uint256 diffA = stdMath.delta(a1, a2) * 10_000 / a1;
+        uint256 diffB = stdMath.delta(b1, b2) * 10_000 / b1;
+        console2.log("alice reward, weights (600,500) and (300,1200):", a1, a2);
+        console2.log("bob reward, weights (600,500) and (300,1200):", b1, b2);
+        console2.log("relative difference in basis points, alice and bob:", diffA, diffB);
+        assertGt(diffA, 500, "alice payout barely moved");
+        assertGt(diffB, 500, "bob payout barely moved");
+        assertGt(a1, a2); // alice is mostly flexible, bob mostly locked
+        assertLt(b1, b2);
+
+        uint256 pA = _formula(600, 500, 75e6 * 4 days, 25e6 * 4 days, MAX_ACC);
+        uint256 pB = _formula(600, 500, 25e6 * 4 days, 75e6 * 4 days, MAX_ACC);
+        assertEq(a1, _share(pA, pB));
+        assertEq(b1, _share(pB, pA));
+        pA = _formula(300, 1200, 75e6 * 4 days, 25e6 * 4 days, MAX_ACC);
+        pB = _formula(300, 1200, 25e6 * 4 days, 75e6 * 4 days, MAX_ACC);
+        assertEq(a2, _share(pA, pB));
+        assertEq(b2, _share(pB, pA));
+    }
+
+    // ---- accrual exactness ----
+
+    function test_frequentTouchingMatchesUntouchedTwin() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 133e6 + 7, 33e6 + 1);
+        _dep(season, bob, 133e6 + 7, 33e6 + 1);
+        uint256 t = S;
+        for (uint256 i; i < 150; ++i) {
+            t += 1 + (i * 7919) % 13; // irregular gaps of 1..13 seconds
+            vm.warp(t);
+            if (i % 2 == 0) _dep(season, alice, 0);
+            else _wd(season, alice, 0);
+            if (i == 75) _refresh(season, alice);
+        }
+        _reveal(season);
+        assertEq(_accF(season, alice), 100e6 * uint256(4 days) + 6 * uint256(4 days));
+        assertEq(_accL(season, alice), (33e6 + 1) * uint256(4 days));
+        assertEq(_accF(season, alice), _accF(season, bob));
+        assertEq(_accL(season, alice), _accL(season, bob));
+        assertEq(season.totalClear(), 2 * _expectedP(season, bob));
+        _claim(season, alice);
+        _claim(season, bob);
+        assertEq(_reward(season, alice), _reward(season, bob));
+    }
+
+    /// forge-config: default.fuzz.runs = 48
+    function testFuzz_touchedAccEqualsUntouchedTwin(uint16[6] memory gaps, uint32 amount, uint32 lockReq) public {
+        _ready(season);
+        vm.warp(S);
+        uint64 amt = uint64(bound(amount, 1, 1_000e6));
+        uint64 lockAmt = uint64(bound(lockReq, 0, amt));
+        _dep(season, alice, amt, lockAmt);
+        _dep(season, bob, amt, lockAmt);
+        uint256 t = S;
+        for (uint256 i; i < gaps.length; ++i) {
+            t += bound(gaps[i], 1, 3 hours);
+            vm.warp(t);
+            _dep(season, alice, 0);
+        }
+        vm.warp(E);
+        _finalizeAll(season);
+        assertEq(_accF(season, alice), uint256(amt - lockAmt) * 4 days);
+        assertEq(_accL(season, alice), uint256(lockAmt) * 4 days);
+        assertEq(_accF(season, alice), _accF(season, bob));
+        assertEq(_accL(season, alice), _accL(season, bob));
+    }
+
+    function test_sameBlockDepositWithdrawEarnsNothing() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 500e6);
+        _wd(season, alice, 500e6);
+        assertEq(_accF(season, alice), 0);
+        _dep(season, bob, 100e6);
+        _reveal(season);
+        assertEq(_accF(season, alice), 0);
+        assertEq(_accL(season, alice), 0);
+        _claim(season, alice);
+        _claim(season, bob);
+        assertEq(_reward(season, alice), 0);
+        assertEq(_reward(season, bob), POOL); // sole earner takes the pool
+        assertEq(_tokBal(alice), 1_000e6);
+    }
+
+    /// @dev acc is exact to the second, and scoring floors to whole 1024-second units: nothing is rounded up.
+    function test_shortHoldsAreNotRoundedUp() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6);
+        _dep(season, carol, 1);
+        vm.warp(S + 59);
+        _wd(season, alice, 100e6);
+        vm.warp(S + 1023);
+        _wd(season, carol, 1); // 1 base unit for 1023 s is below one scoring unit
+        _reveal(season);
+        assertEq(_accF(season, alice), 100e6 * 59);
+        assertEq(_accF(season, carol), 1023);
+        assertEq(season.totalClear(), uint256(season.revealedWeights(0)) * ((100e6 * uint256(59)) >> 10));
+        _claim(season, carol);
+        assertEq(_reward(season, carol), 0);
+    }
+
+    // ---- split ----
+
+    function test_lockedIsMinOfRequestAndReceived() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 500e6); // request above received
+        assertEq(_flex(season, alice), 0);
+        assertEq(_locked(season, alice), 100e6);
+        _dep(season, bob, 100e6, 0);
+        assertEq(_flex(season, bob), 100e6);
+        assertEq(_locked(season, bob), 0);
+        _dep(season, carol, 100e6, 30e6);
+        assertEq(_flex(season, carol), 70e6);
+        assertEq(_locked(season, carol), 30e6);
+        _dep(season, carol, 10e6, type(uint64).max); // top up, all locked
+        assertEq(_flex(season, carol), 70e6);
+        assertEq(_locked(season, carol), 40e6);
+        assertEq(_tokBal(carol), 890e6);
+    }
+
+    function test_shortWalletLocksNothing() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 2_000e6, 500e6); // wallet holds 1000: the token moves 0
+        assertEq(_flex(season, alice), 0);
+        assertEq(_locked(season, alice), 0);
+        assertEq(_tokBal(alice), 1_000e6);
+        _dep(season, alice, 100e6, 40e6);
+        _dep(season, alice, 2_000e6, 500e6); // existing parts are untouched
+        assertEq(_flex(season, alice), 60e6);
+        assertEq(_locked(season, alice), 40e6);
+    }
+
+    function test_withdrawNeverTouchesLocked() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 40e6);
+        vm.warp(S + 1 hours);
+        _wd(season, alice, 500e6);
+        assertEq(_flex(season, alice), 0);
+        assertEq(_locked(season, alice), 40e6);
+        assertEq(_tokBal(alice), 960e6);
+        _wd(season, alice, 500e6);
+        assertEq(_locked(season, alice), 40e6);
+        assertEq(_tokBal(alice), 960e6);
+        _dep(season, bob, 100e6, 100e6);
+        _wd(season, bob, 100e6);
+        assertEq(_locked(season, bob), 100e6);
+        assertEq(_tokBal(bob), 900e6);
+    }
+
+    function test_claimReturnsBothParts() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 40e6);
+        _reveal(season);
+        _claim(season, alice);
+        assertEq(_reward(season, alice), POOL);
+        assertEq(_tokBal(alice), 1_000e6 + POOL);
+        assertEq(_flex(season, alice), 0);
+        assertEq(_locked(season, alice), 0);
+    }
+
+    // ---- constructor bound and the maxAcc cap ----
+
+    function _expectBadConfig(address t, uint64 s, uint64 e, uint64 len, uint64 pool, uint64 maxAcc, uint32 maxP)
+        internal
+    {
+        vm.expectRevert(SealedSeason.BadConfig.selector);
+        new SealedSeason(t, s, e, len, pool, maxAcc, maxP);
+    }
+
+    function test_constructorBound() public {
+        SealedSeason ok = _newSeasonWith(MAX_ACC, 500); // the public preset
+        assertEq(ok.maxAcc(), MAX_ACC);
+        assertEq(ok.maxParticipants(), 500);
+        assertEq(ok.numEpochs(), 4);
+        assertLt(500 * uint256(767 + 1407) * (MAX_ACC >> 10), 2 ** 64);
+
+        // largest maxAcc >> 10 that 500 participants allow, and the first one past 2^64
+        uint256 unit = (2 ** 64 - 1) / (500 * uint256(2174));
+        _newSeasonWith(uint64(((unit + 1) << 10) - 1), 500);
+        _expectBadConfig(address(token), S, E, L, POOL, uint64((unit + 1) << 10), 500);
+        // the same boundary on the participant side
+        _newSeasonWith(MAX_ACC, 543);
+        _expectBadConfig(address(token), S, E, L, POOL, MAX_ACC, 544);
+
+        _newSeasonWith(1024, 1);
+        _expectBadConfig(address(token), S, E, L, POOL, 1023, 1); // maxAcc >> 10 == 0
+        _expectBadConfig(address(token), S, E, L, POOL, MAX_ACC, 0);
+        _expectBadConfig(address(0), S, E, L, POOL, MAX_ACC, 1);
+        _expectBadConfig(address(token), S, S, L, POOL, MAX_ACC, 1);
+        _expectBadConfig(address(token), S, E, 0, POOL, MAX_ACC, 1);
+        _expectBadConfig(address(token), S, E + 1, L, POOL, MAX_ACC, 1);
+        _expectBadConfig(address(token), S, E, L, 0, MAX_ACC, 1);
+    }
+
+    function test_publicConstants() public view {
+        assertEq(season.WF_BASE(), 256);
+        assertEq(season.WF_RANGE(), 512);
+        assertEq(season.WL_BASE(), 384);
+        assertEq(season.WL_RANGE(), 1024);
+        assertEq(season.ACC_SHIFT(), 10);
+        assertEq(season.RESCUE_DELAY(), 7 days);
+    }
+
+    function test_largeDepositNotCappedAboveMaxAccCapped() public {
+        _ready(season);
+        token.mint(alice.addr, 10_000e6);
+        token.mint(bob.addr, 100_000e6);
+        vm.warp(S);
+        _dep(season, alice, 10_000e6, 5_000e6); // 5000 cUSDC per part for 4 days
+        _dep(season, bob, 100_000e6, 50_000e6); // 50,000 per part: above the cap of about 46,296
+        _reveal(season);
+        uint256 wF = season.revealedWeights(0);
+        uint256 wL = season.revealedWeights(1);
+        uint256 accA = 5_000e6 * uint256(4 days);
+        uint256 accB = 50_000e6 * uint256(4 days);
+        assertLt(accA, MAX_ACC);
+        assertGt(accB, MAX_ACC);
+        assertEq(_accF(season, bob), accB); // the raw acc is not capped, only the score
+        uint256 pA = (wF + wL) * (accA >> 10);
+        uint256 pB = (wF + wL) * (uint256(MAX_ACC) >> 10);
+        assertEq(season.totalClear(), pA + pB);
+    }
+
+    /// @dev acc is balance x seconds in uint64. Wrapping reduces it mod 2^64, so it can only lower the user's own
+    /// points, and the cap still applies. Needs more than 53 million cUSDC in one part for 4 days.
+    function test_accWrapOnlyLowersOwnPoints() public {
+        _ready(season);
+        uint64 huge = 53_375_995_583_651; // just past 2^64 / 345,600 s
+        token.mint(carol.addr, huge);
+        vm.warp(S);
+        _dep(season, carol, huge);
+        _dep(season, alice, 100e6);
+        _reveal(season);
+        uint64 wrapped = uint64(uint256(huge) * 4 days);
+        assertLt(wrapped, 1e6);
+        assertEq(_accF(season, carol), wrapped);
+        uint256 pA = _expectedP(season, alice);
+        assertEq(season.totalClear(), pA + uint256(season.revealedWeights(0)) * (wrapped >> 10));
     }
 
     // ---- operator / lifecycle refusals ----
 
     function test_setupTwiceReverts() public {
         _setup(season);
-        SetupArgs memory a = _args(season, C1, C2, T_1, T_2, T_3);
+        SetupArgs memory a = _args(season, T_1, T_2, T_3);
         vm.prank(op.addr);
         vm.expectRevert(SealedSeason.AlreadySetup.selector);
-        season.setup(a.caps, a.thr, a.proof);
+        season.setup(a.thr, a.proof);
     }
 
     function test_setupByNonOperatorReverts() public {
-        SetupArgs memory a = _args(season, C1, C2, T_1, T_2, T_3);
+        SetupArgs memory a = _args(season, T_1, T_2, T_3);
         vm.prank(alice.addr);
         vm.expectRevert(SealedSeason.NotOperator.selector);
-        season.setup(a.caps, a.thr, a.proof);
+        season.setup(a.thr, a.proof);
     }
 
     function test_fundPoolByNonOperatorReverts() public {
@@ -286,11 +575,11 @@ contract SealedSeasonTest is SealedSeasonHarness {
     }
 
     function test_setupAfterStartReverts() public {
-        SetupArgs memory a = _args(season, C1, C2, T_1, T_2, T_3);
+        SetupArgs memory a = _args(season, T_1, T_2, T_3);
         vm.warp(S);
         vm.prank(op.addr);
         vm.expectRevert(SealedSeason.OutsideWindow.selector);
-        season.setup(a.caps, a.thr, a.proof);
+        season.setup(a.thr, a.proof);
     }
 
     function test_fundPoolAfterStartReverts() public {
@@ -315,53 +604,75 @@ contract SealedSeasonTest is SealedSeasonHarness {
         season.fundPool();
     }
 
+    function _expectDepositRevert(bytes4 sel) internal {
+        (externalEuint64 h, externalEuint64 l, bytes memory p) = _enc(season, alice, 10, 0);
+        vm.prank(alice.addr);
+        vm.expectRevert(sel);
+        season.deposit(h, l, p);
+    }
+
     function test_depositBeforeSetupReverts() public {
         vm.warp(S);
-        (externalEuint64 h, bytes memory p) = encryptUint64(10, address(season), alice.addr);
-        vm.prank(alice.addr);
-        vm.expectRevert(SealedSeason.NotReady.selector);
-        season.deposit(h, p);
+        _expectDepositRevert(SealedSeason.NotReady.selector);
     }
 
     function test_depositBeforeFundReverts() public {
         _setup(season);
         vm.warp(S);
-        (externalEuint64 h, bytes memory p) = encryptUint64(10, address(season), alice.addr);
-        vm.prank(alice.addr);
-        vm.expectRevert(SealedSeason.NotReady.selector);
-        season.deposit(h, p);
+        _expectDepositRevert(SealedSeason.NotReady.selector);
     }
 
     function test_depositBeforeStartReverts() public {
         _ready(season);
-        (externalEuint64 h, bytes memory p) = encryptUint64(10, address(season), alice.addr);
-        vm.prank(alice.addr);
-        vm.expectRevert(SealedSeason.OutsideWindow.selector);
-        season.deposit(h, p);
+        _expectDepositRevert(SealedSeason.OutsideWindow.selector);
     }
 
     function test_depositAfterEndReverts() public {
         _ready(season);
-        (externalEuint64 h, bytes memory p) = encryptUint64(10, address(season), alice.addr);
+        vm.warp(E);
+        _expectDepositRevert(SealedSeason.OutsideWindow.selector);
+    }
+
+    function test_withdrawAndRefreshAfterEndRevert() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 10e6);
+        (externalEuint64 h, bytes memory p) = encryptUint64(10e6, address(season), alice.addr);
         vm.warp(E);
         vm.prank(alice.addr);
         vm.expectRevert(SealedSeason.OutsideWindow.selector);
-        season.deposit(h, p);
+        season.withdraw(h, p);
+        vm.prank(alice.addr);
+        vm.expectRevert(SealedSeason.OutsideWindow.selector);
+        season.refreshTier();
     }
 
-    function test_refreshTwiceInSameEpochReverts() public {
+    function test_withdrawByNonParticipantReverts() public {
+        _ready(season);
+        vm.warp(S);
+        (externalEuint64 h, bytes memory p) = encryptUint64(10, address(season), stranger.addr);
+        vm.prank(stranger.addr);
+        vm.expectRevert(SealedSeason.NotParticipant.selector);
+        season.withdraw(h, p);
+    }
+
+    function test_refreshOncePerEpoch() public {
         _ready(season);
         vm.warp(S);
         _dep(season, alice, 10e6);
         _refresh(season, alice);
-        vm.warp(S + 1 hours);
+        assertEq(season.lastRefreshEpoch(alice.addr), 1);
+        vm.warp(S + 1 days - 1);
         vm.prank(alice.addr);
         vm.expectRevert(SealedSeason.AlreadyRefreshed.selector);
         season.refreshTier();
-        // next epoch is fine
+        // next epoch is fine, once
         vm.warp(S + 1 days);
         _refresh(season, alice);
-        assertEq(season.checkins(alice.addr), 2);
+        assertEq(season.lastRefreshEpoch(alice.addr), 2);
+        vm.prank(alice.addr);
+        vm.expectRevert(SealedSeason.AlreadyRefreshed.selector);
+        season.refreshTier();
     }
 
     function test_refreshByNonParticipantReverts() public {
@@ -370,6 +681,27 @@ contract SealedSeasonTest is SealedSeasonHarness {
         vm.prank(stranger.addr);
         vm.expectRevert(SealedSeason.NotParticipant.selector);
         season.refreshTier();
+    }
+
+    /// @dev Public preset thresholds, real random weights. Amounts chosen so each tier holds for every weight draw.
+    function test_tiersZeroToThreeReachableAtPublicScale() public {
+        _ready(season);
+        token.mint(carol.addr, 2_000e6);
+        Account memory dave = makeAccount("dave");
+        token.mint(dave.addr, 3_000e6);
+        vm.prank(dave.addr);
+        token.setOperator(address(season), UNTIL);
+        vm.warp(S);
+        _dep(season, alice, 10e6);
+        _dep(season, bob, 200e6);
+        _dep(season, carol, 900e6);
+        _dep(season, dave, 3_000e6, 3_000e6);
+        vm.warp(S + 3 days + 23 hours);
+        Account[4] memory us = [alice, bob, carol, dave];
+        for (uint256 i; i < 4; ++i) {
+            _refresh(season, us[i]);
+            assertEq(decrypt(season.tierHandle(us[i].addr), address(season), us[i].key), i);
+        }
     }
 
     function test_finalizeBeforeEndReverts() public {
@@ -497,125 +829,91 @@ contract SealedSeasonTest is SealedSeasonHarness {
 
     // ---- confidentiality (ACL) ----
 
-    function test_operatorCannotDecryptWeights() public {
+    /// @dev Weights and points have no ACL for anyone outside the contract; thresholds none for user or stranger.
+    function test_noAclOnSealedValuesBeforeReveal() public {
         _ready(season);
-        for (uint256 i; i < 3; ++i) {
+        vm.warp(S);
+        _dep(season, alice, 100e6, 50e6);
+        vm.warp(S + 1 hours);
+        _refresh(season, alice);
+        vm.warp(E);
+        _finalizeAll(season);
+
+        address[4] memory who = [op.addr, alice.addr, bob.addr, stranger.addr];
+        bytes32[] memory hs = season.revealHandles();
+        assertEq(hs.length, 7);
+        assertEq(hs[0], euint64.unwrap(season.weightHandle(0)));
+        assertEq(hs[1], euint64.unwrap(season.weightHandle(1)));
+        euint64 pts = season.pointsHandle(alice.addr);
+        assertTrue(_allowed(pts, address(season)));
+        for (uint256 j; j < 4; ++j) {
+            // index 6 (funded) is excluded: the token grants the funder access to the transferred amount
+            for (uint256 i; i < 6; ++i) {
+                assertTrue(ICleartextACL(ACL_ADDRESS).isAllowed(hs[i], address(season)));
+                assertFalse(ICleartextACL(ACL_ADDRESS).isAllowed(hs[i], who[j]));
+            }
+            assertFalse(_allowed(pts, who[j]));
+        }
+        for (uint256 i; i < 2; ++i) {
             euint64 w = season.weightHandle(i);
-            assertTrue(_allowed(w, address(season)));
-            assertFalse(_allowed(w, op.addr));
             vm.expectRevert();
             this.tryDecrypt64(w, address(season), op.key);
+            vm.expectRevert();
+            this.tryDecrypt64(w, address(season), stranger.key);
         }
-    }
-
-    function test_operatorHasNoAclOnSealedParametersBeforeReveal() public {
-        _ready(season);
-        bytes32[] memory hs = season.revealHandles();
-        // index 9 (funded) is excluded: the token grants the funder access to the transferred amount
-        for (uint256 i; i < 9; ++i) {
-            assertFalse(ICleartextACL(ACL_ADDRESS).isAllowed(hs[i], op.addr));
-            assertFalse(ICleartextACL(ACL_ADDRESS).isAllowed(hs[i], alice.addr));
-        }
-    }
-
-    function test_strangerCannotDecryptTierOrPoints() public {
-        _ready(season);
-        vm.warp(S);
-        _dep(season, alice, 100e6);
-        vm.warp(S + 1 hours);
-        _refresh(season, alice);
-        vm.warp(E);
-        _finalizeAll(season);
-
-        assertFalse(_allowed8(season.tierHandle(alice.addr), stranger.addr));
-        assertFalse(_allowed(season.pointsHandle(alice.addr), stranger.addr));
-        assertFalse(_allowed(season.balanceHandle(alice.addr), stranger.addr));
-        assertFalse(_allowed(season.accHandle(alice.addr), stranger.addr));
-        assertFalse(_allowed8(season.tierHandle(alice.addr), bob.addr));
-        euint8 tier = season.tierHandle(alice.addr);
-        euint64 pts = season.pointsHandle(alice.addr);
         vm.expectRevert();
-        this.tryDecrypt8(tier, address(season), stranger.key);
-        vm.expectRevert();
-        this.tryDecrypt64(pts, address(season), stranger.key);
+        this.tryDecrypt64(pts, address(season), alice.key);
     }
 
-    function test_userCannotDecryptPoints() public {
-        _ready(season);
-        vm.warp(S);
-        _dep(season, alice, 100e6);
-        vm.warp(S + 1 hours);
-        _refresh(season, alice);
-        vm.warp(E);
-        _finalizeAll(season);
-        euint64 p = season.pointsHandle(alice.addr);
-        assertTrue(_allowed(p, address(season)));
-        assertFalse(_allowed(p, alice.addr));
-        assertFalse(_allowed(p, op.addr));
-        vm.expectRevert();
-        this.tryDecrypt64(p, address(season), alice.key);
-    }
-
-    function test_userCanDecryptOwnBalAccTierAndAclSurvivesUpdates() public {
-        FixedWeightSeason s = _newFixed(1000, 1_000_000, [uint64(3), 5, 2]);
+    function test_userCanDecryptOwnStateAndAclSurvivesUpdates() public {
+        FixedWeightSeason s = _newFixed(1024, 1_000_000, [uint64(300), 500]);
         _approve(s);
         _ready(s);
         vm.warp(S);
-        _dep(s, alice, 100);
-        vm.warp(S + 500);
+        _dep(s, alice, 100, 40);
+        vm.warp(S + 512);
         _refresh(s, alice);
-        // tier = number of thresholds P reaches: P = 3 * 50_000 + 5 + 2 = 150_007 vs (1e14, 5e14, 1e15) -> 0
         assertEq(decrypt(s.tierHandle(alice.addr), address(s), alice.key), 0);
-        assertEq(_d(s, s.balanceHandle(alice.addr), alice), 100);
-        assertEq(_d(s, s.accHandle(alice.addr), alice), 50_000);
+        assertEq(_accF(s, alice), 60 * 512);
+        assertEq(_accL(s, alice), 40 * 512);
 
-        vm.warp(S + 1500);
-        _dep(s, alice, 50);
+        vm.warp(S + 1536);
+        _dep(s, alice, 50, 10);
         _wd(s, alice, 30);
         _refresh(s, alice);
-        assertEq(_d(s, s.balanceHandle(alice.addr), alice), 120);
-        assertEq(_d(s, s.accHandle(alice.addr), alice), 150_000);
-        assertTrue(_allowed(s.balanceHandle(alice.addr), alice.addr));
-        assertTrue(_allowed(s.accHandle(alice.addr), alice.addr));
-        assertTrue(_allowed8(s.tierHandle(alice.addr), alice.addr));
-        assertTrue(_allowed(s.balanceHandle(alice.addr), address(s)));
-        assertFalse(_allowed(s.balanceHandle(alice.addr), bob.addr));
+        assertEq(_flex(s, alice), 70);
+        assertEq(_locked(s, alice), 50);
+        assertEq(_accF(s, alice), 60 * 1536);
+        assertEq(_accL(s, alice), 40 * 1536);
+
+        euint64[4] memory hs =
+            [s.flexHandle(alice.addr), s.lockedHandle(alice.addr), s.accFHandle(alice.addr), s.accLHandle(alice.addr)];
+        for (uint256 i; i < 4; ++i) {
+            assertTrue(_allowed(hs[i], alice.addr));
+            assertTrue(_allowed(hs[i], address(s)));
+            assertFalse(_allowed(hs[i], bob.addr));
+            assertFalse(_allowed(hs[i], stranger.addr));
+            assertFalse(_allowed(hs[i], op.addr));
+        }
+        euint8 tier = s.tierHandle(alice.addr);
+        assertTrue(_allowed8(tier, alice.addr));
+        assertFalse(_allowed8(tier, stranger.addr));
+        assertFalse(_allowed8(tier, op.addr));
+        vm.expectRevert();
+        this.tryDecrypt8(tier, address(s), stranger.key);
+
+        _reveal(s);
+        _claim(s, alice);
+        assertTrue(_allowed(s.rewardHandle(alice.addr), alice.addr));
+        assertFalse(_allowed(s.rewardHandle(alice.addr), stranger.addr));
     }
 
     // ---- economics edge cases ----
 
-    function test_flashDepositEarnsNothing() public {
-        _ready(season);
-        vm.warp(S);
-        _dep(season, alice, 500e6);
-        _wd(season, alice, 500e6);
-        assertEq(_d(season, season.accHandle(alice.addr), alice), 0);
-        _dep(season, bob, 100e6);
-        vm.warp(E);
-        _finalizeAll(season);
-        assertEq(_d(season, season.accHandle(alice.addr), alice), 0);
-        assertFalse(season.held(alice.addr));
-        _reveal(season);
-        _claim(season, alice);
-        _claim(season, bob);
-        assertEq(_d(season, season.rewardHandle(alice.addr), alice), 0);
-        assertEq(_d(season, season.rewardHandle(bob.addr), bob), POOL); // sole earner takes the pool
-        assertEq(_tokBal(alice), 1_000e6);
-    }
-
-    function test_overWithdrawClampsToBalance() public {
-        _ready(season);
-        vm.warp(S);
-        _dep(season, alice, 100e6);
-        vm.warp(S + 1 hours);
-        _wd(season, alice, 500e6);
-        assertEq(_d(season, season.balanceHandle(alice.addr), alice), 0);
-        assertEq(_tokBal(alice), 1_000e6);
-        assertFalse(season.held(alice.addr));
-    }
-
     function test_weightsInRangeAfterRevealRealRand() public {
-        for (uint256 n; n < 6; ++n) {
+        uint256[] memory seen = new uint256[](8);
+        bool varied;
+        for (uint256 n; n < 8; ++n) {
             SealedSeason s = _newSeason();
             _setup(s);
             _approve(s);
@@ -624,39 +922,64 @@ contract SealedSeasonTest is SealedSeasonHarness {
             s.requestReveal();
             (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(s.revealHandles());
             s.submitReveal(p.abiEncoded(), proof);
-            for (uint256 i; i < 3; ++i) {
-                assertGe(s.revealedWeights(i), s.base(i));
-                assertLt(s.revealedWeights(i), uint256(s.base(i)) + (uint256(1) << s.k(i)));
-                assertEq(s.revealedWeights(i), p.uint64At(i));
-            }
-            assertEq(s.revealedCaps(0), C1);
-            assertEq(s.revealedCaps(1), C2);
+            assertGe(s.revealedWeights(0), 256);
+            assertLt(s.revealedWeights(0), 768);
+            assertGe(s.revealedWeights(1), 384);
+            assertLt(s.revealedWeights(1), 1408);
+            assertEq(s.revealedWeights(0), p.uint64At(0));
+            assertEq(s.revealedWeights(1), p.uint64At(1));
+            assertEq(s.revealedThresholds(0), T_1);
+            assertEq(s.revealedThresholds(1), T_2);
             assertEq(s.revealedThresholds(2), T_3);
+            seen[n] = s.revealedWeights(0);
+            if (seen[n] != seen[0]) varied = true;
             vm.warp(T0);
         }
+        assertTrue(varied);
     }
 
-    function test_rewardsSumToPool() public {
+    /// @dev Many draws of the real _drawWeights: every one is in range, and each weight reaches both the lowest and the
+    /// highest quarter of its range, so a narrower range or a shifted base fails.
+    function test_weightDrawsCoverTheRanges() public {
+        DrawWeightsSeason s = new DrawWeightsSeason(address(token), S, E, L, POOL, MAX_ACC, MAX_P);
+        uint64[2] memory lo = [type(uint64).max, type(uint64).max];
+        uint64[2] memory hi;
+        for (uint256 n; n < 40; ++n) {
+            (euint64 wF, euint64 wL) = s.draw();
+            uint64[2] memory w = [decryptPublic(wF), decryptPublic(wL)];
+            for (uint256 i; i < 2; ++i) {
+                if (w[i] < lo[i]) lo[i] = w[i];
+                if (w[i] > hi[i]) hi[i] = w[i];
+            }
+        }
+        assertGe(lo[0], 256);
+        assertLt(lo[0], 256 + 128);
+        assertGe(hi[0], 768 - 128);
+        assertLt(hi[0], 768);
+        assertGe(lo[1], 384);
+        assertLt(lo[1], 384 + 256);
+        assertGe(hi[1], 1408 - 256);
+        assertLt(hi[1], 1408);
+    }
+
+    function test_rewardsSumToPoolAndPayoutsConserve() public {
         _ready(season);
         vm.warp(S);
-        _dep(season, alice, 333e6);
-        _dep(season, bob, 211e6);
+        _dep(season, alice, 333e6, 111e6);
+        _dep(season, bob, 211e6, 211e6);
         _dep(season, carol, 97e6);
-        vm.warp(S + 12 hours);
-        _refresh(season, alice);
-        _refresh(season, bob);
         vm.warp(S + 1 days + 12 hours);
+        _wd(season, carol, 50e6);
         _refresh(season, alice);
-        _refresh(season, carol);
         _reveal(season);
         assertTrue(season.rewardsEnabled());
         _claim(season, alice);
         _claim(season, bob);
         _claim(season, carol);
-        uint256 sum = uint256(_d(season, season.rewardHandle(alice.addr), alice))
-            + _d(season, season.rewardHandle(bob.addr), bob) + _d(season, season.rewardHandle(carol.addr), carol);
+        uint256 sum = uint256(_reward(season, alice)) + _reward(season, bob) + _reward(season, carol);
         assertLe(sum, POOL);
         assertLt(POOL - sum, season.participantCount());
+        assertEq(uint256(_tokBal(alice)) + _tokBal(bob) + _tokBal(carol), 3_000e6 + sum);
     }
 
     function test_fundingShortfallPaysPrincipalOnly() public {
@@ -665,163 +988,44 @@ contract SealedSeasonTest is SealedSeasonHarness {
         vm.prank(op.addr);
         season.fundPool();
         vm.warp(S);
-        _dep(season, alice, 100e6);
-        vm.warp(S + 12 hours);
-        _refresh(season, alice);
+        _dep(season, alice, 100e6, 30e6);
         _reveal(season);
         assertEq(season.fundedClear(), 0);
         assertFalse(season.rewardsEnabled());
         _claim(season, alice);
-        assertEq(_d(season, season.rewardHandle(alice.addr), alice), 0);
+        assertEq(_reward(season, alice), 0);
         assertEq(_tokBal(alice), 1_000e6);
     }
 
     function test_zeroTotalGivesNoRewardAndReturnsPrincipal() public {
-        // caps 0: f1 = f2 = 0. A zero withdraw clears held, so P = 0 for the only participant.
-        _setup(season, 0, 0, T_1, T_2, T_3);
-        _fund(season);
+        _ready(season);
         vm.warp(S);
-        _dep(season, alice, 100e6);
-        _wd(season, alice, 0);
+        _dep(season, alice, 0, 100e6); // nothing received, nothing locked
+        _dep(season, bob, 100e6);
+        _wd(season, bob, 100e6);
         _reveal(season);
         assertEq(season.totalClear(), 0);
         assertFalse(season.rewardsEnabled());
-        _claim(season, alice);
-        assertEq(_d(season, season.rewardHandle(alice.addr), alice), 0);
-        assertEq(_tokBal(alice), 1_000e6);
-    }
-
-    // ---- amendment 1: capital gate, caps, participant bound, rescue ----
-
-    /// @dev Refresh once per epoch, at the start of each epoch.
-    function _refreshEveryEpoch(SealedSeason s, Account memory a) internal {
-        for (uint256 e; e < N; ++e) {
-            vm.warp(S + e * L);
-            _refresh(s, a);
-        }
-    }
-
-    function test_zeroCapitalEarnsNothing() public {
-        _ready(season);
-        vm.warp(S);
-        _dep(season, alice, 0);
-        _dep(season, bob, 100e6);
-        _refreshEveryEpoch(season, alice);
-        for (uint256 e; e < N; ++e) {
-            vm.warp(S + e * L);
-            _refresh(season, bob);
-        }
-        assertEq(season.checkins(alice.addr), N);
-        assertTrue(season.held(alice.addr));
-        _reveal(season);
-        assertEq(_d(season, season.accHandle(alice.addr), alice), 0);
-        // alice's final P is 0, so the total is bob's points alone and alice's reward is 0
-        assertEq(season.totalClear(), _expectedP(season, bob));
-        assertGt(season.totalClear(), 0);
         _claim(season, alice);
         _claim(season, bob);
-        assertEq(_d(season, season.rewardHandle(alice.addr), alice), 0);
-        assertEq(_d(season, season.rewardHandle(bob.addr), bob), POOL);
+        assertEq(_reward(season, alice), 0);
         assertEq(_tokBal(alice), 1_000e6);
+        assertEq(_tokBal(bob), 1_000e6);
     }
 
-    function test_zeroCapitalAloneGivesZeroTotal() public {
-        _ready(season);
-        vm.warp(S);
-        _dep(season, alice, 0);
-        _refreshEveryEpoch(season, alice);
-        _reveal(season);
-        assertEq(season.totalClear(), 0);
-        assertFalse(season.rewardsEnabled());
-    }
-
-    function test_dustBelowMinAccEarnsNoCheckinOrHeld() public {
-        SealedSeason s = _newSeasonWith(1e9, MAX_C1, MAX_P);
-        _approve(s);
-        _ready(s);
-        vm.warp(S);
-        _dep(s, alice, 100); // acc = 100 * 432,000 s = 4.32e7 < 1e9
-        _dep(s, bob, 10e6);
-        _refreshEveryEpoch(s, alice);
-        for (uint256 e; e < N; ++e) {
-            vm.warp(S + e * L);
-            _refresh(s, bob);
-        }
-        _reveal(s);
-        uint256 accA = _d(s, s.accHandle(alice.addr), alice);
-        uint256 accB = _d(s, s.accHandle(bob.addr), bob);
-        assertEq(accA, 100 * uint256(N * L));
-        assertLt(accA, 1e9);
-        assertGe(accB, 1e9);
-        // alice keeps only w1 * acc: no check-in term and no held term
-        uint256 pA = uint256(s.revealedWeights(0)) * accA;
-        uint256 pB = uint256(s.revealedWeights(0)) * accB + uint256(s.revealedWeights(1)) * C2 + s.revealedWeights(2);
-        assertEq(s.totalClear(), pA + pB);
-        assertEq(_expectedP(s, alice), pA);
-    }
-
-    function test_c1ClampedToMaxC1() public {
-        SealedSeason s = _newSeasonWith(MIN_ACC, 1e12, MAX_P);
-        _approve(s);
-        _setup(s, 1e14, C2, T_1, T_2, T_3); // operator asks for c1 = 1e14 > maxC1
-        _fund(s);
-        vm.warp(E);
-        s.requestReveal();
-        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(s.revealHandles());
-        s.submitReveal(p.abiEncoded(), proof);
-        assertEq(s.revealedCaps(0), 1e12);
-        assertEq(s.revealedCaps(1), C2);
-    }
-
-    function test_constructorRejectsUnsafeBound() public {
-        // perUserMax = 11 * 1e18 + 11 * 5 + 11 = 1.1e19 < 2^64 (1.84e19): one participant fits, two do not
-        vm.prank(op.addr);
-        SealedSeason ok = new SealedSeason(
-            address(token), S, E, L, POOL, [uint64(4), 4, 4], [uint8(3), 3, 3], MIN_ACC, 1e18, 1
-        );
-        assertEq(ok.maxParticipants(), 1);
-        assertEq(ok.maxC1(), 1e18);
-        assertEq(ok.minAcc(), MIN_ACC);
-
-        vm.prank(op.addr);
-        vm.expectRevert(SealedSeason.BadConfig.selector);
-        new SealedSeason(address(token), S, E, L, POOL, [uint64(4), 4, 4], [uint8(3), 3, 3], MIN_ACC, 1e18, 2);
-
-        // the SPEC's old example c1 = 4.3e17 is accepted for 2 users; 4 users overflow and are rejected
-        vm.prank(op.addr);
-        vm.expectRevert(SealedSeason.BadConfig.selector);
-        new SealedSeason(address(token), S, E, L, POOL, [uint64(4), 4, 4], [uint8(3), 3, 3], MIN_ACC, 4.3e17, 4);
-
-        vm.prank(op.addr);
-        vm.expectRevert(SealedSeason.BadConfig.selector);
-        new SealedSeason(address(token), S, E, L, POOL, [uint64(4), 4, 4], [uint8(3), 3, 3], MIN_ACC, 1e14, 0);
-    }
-
-    function test_constructorRejectsZeroMinAcc() public {
-        vm.prank(op.addr);
-        vm.expectRevert(SealedSeason.BadConfig.selector);
-        new SealedSeason(address(token), S, E, L, POOL, [uint64(4), 4, 4], [uint8(3), 3, 3], 0, 1e18, 1);
-    }
-
-    function test_constructorRejectsBaseOverflow() public {
-        vm.prank(op.addr);
-        vm.expectRevert(SealedSeason.BadConfig.selector);
-        new SealedSeason(
-            address(token), S, E, L, POOL, [type(uint64).max - 3, 4, 4], [uint8(3), 3, 3], MIN_ACC, 0, 1
-        );
-    }
+    // ---- participant bound and rescue ----
 
     function test_maxParticipantsEnforced() public {
-        SealedSeason s = _newSeasonWith(MIN_ACC, MAX_C1, 2);
+        SealedSeason s = _newSeasonWith(MAX_ACC, 2);
         _approve(s);
         _ready(s);
         vm.warp(S);
         _dep(s, alice, 10e6);
         _dep(s, bob, 10e6);
-        (externalEuint64 h, bytes memory p) = encryptUint64(10e6, address(s), carol.addr);
+        (externalEuint64 h, externalEuint64 l, bytes memory p) = _enc(s, carol, 10e6, 0);
         vm.prank(carol.addr);
         vm.expectRevert(SealedSeason.ParticipantCapReached.selector);
-        s.deposit(h, p);
+        s.deposit(h, l, p);
         assertEq(s.participantCount(), 2);
         _dep(s, alice, 1e6); // existing participants can still top up
         assertEq(s.participantCount(), 2);
@@ -856,13 +1060,11 @@ contract SealedSeasonTest is SealedSeasonHarness {
         season.emergencyWithdraw();
     }
 
-    function test_emergencyWithdrawReturnsPrincipalOnlyOnceAndBlocksClaim() public {
+    function test_emergencyWithdrawReturnsBothPartsOnceAndBlocksClaim() public {
         _ready(season);
         vm.warp(S);
-        _dep(season, alice, 100e6);
+        _dep(season, alice, 100e6, 60e6);
         _dep(season, bob, 100e6);
-        vm.warp(S + 12 hours);
-        _refresh(season, alice);
         assertEq(_tokBal(alice), 900e6);
 
         vm.warp(E + 7 days);
@@ -870,7 +1072,8 @@ contract SealedSeasonTest is SealedSeasonHarness {
         season.emergencyWithdraw();
         assertTrue(season.claimed(alice.addr));
         assertEq(_tokBal(alice), 1_000e6); // principal only, no reward
-        assertEq(_d(season, season.balanceHandle(alice.addr), alice), 0);
+        assertEq(_flex(season, alice), 0);
+        assertEq(_locked(season, alice), 0);
 
         vm.prank(alice.addr);
         vm.expectRevert(SealedSeason.AlreadyClaimed.selector);
@@ -889,77 +1092,62 @@ contract SealedSeasonTest is SealedSeasonHarness {
 
     // ---- weight-probing: indistinguishability and monotone transcripts ----
 
-    /// Parameters (epochLen 1000 s, 5 epochs, pool 1_000_000, caps c1 = 1e9 never binds, c2 = 3,
-    /// thresholds 30_000 / 65_000 / 103_000). Weights W = (3,500,2) and W' = (4,500,2) differ only in w1. The
-    /// attacker deposits 10 at start and refreshes mid-epoch, so acc = 5000, 15000, ..., 45000 and
-    /// P = w1*acc + 500*min(3,e+1) + 2 at refresh e = 0..4:
-    ///   W : 15502  46002  76502  106502 136502
-    ///   W': 20502  61002  101502 141502 181502
-    /// No threshold lies inside [P, P'] of any epoch (30_000, 65_000, 103_000 fall in the gaps), so the tiers are
-    /// 0,1,2,3,3 under both. Honest bob deposits 30 at epoch 2 and never refreshes. Final points: attacker
-    /// 151502 (W) / 201502 (W'), bob 270002 / 360002, so the attacker's share, and payout, depend on w1.
-    function _runAttacker(FixedWeightSeason s, uint8[5] memory tiers) internal returns (uint64 payout) {
+    /// Parameters (epochLen 1024 s, 4 epochs, pool 1_000_000, thresholds 8_000 / 16_000 / 25_000). Weights
+    /// W = (300,500) and W' = (300,504) differ only in wL. The attacker deposits 10 flexible and 10 locked at start
+    /// and refreshes mid-epoch, so acc >> 10 = 5, 15, 25, 35 per part and P = (wF + wL) * (10e + 5):
+    ///   W : 4000  12000  20000  28000
+    ///   W': 4020  12060  20100  28140
+    /// No threshold lies inside [P, P'] of any epoch, so the tiers are 0,1,2,3 under both. Honest bob locks 30 at
+    /// epoch 2 and never refreshes. Final points differ in their shares, so the attacker's payout depends on wL.
+    function _runAttacker(FixedWeightSeason s, uint8[4] memory tiers) internal returns (uint64 payout) {
         _approve(s);
-        _setup(s, 1e9, 3, 30_000, 65_000, 103_000);
+        _setup(s, 8_000, 16_000, 25_000);
         _fund(s);
-        for (uint256 e; e < 5; ++e) {
-            vm.warp(S + e * 1000);
-            if (e == 0) _dep(s, alice, 10);
-            if (e == 2) _dep(s, bob, 30);
-            vm.warp(S + e * 1000 + 500);
+        for (uint256 e; e < 4; ++e) {
+            vm.warp(S + e * 1024);
+            if (e == 0) _dep(s, alice, 20, 10);
+            if (e == 2) _dep(s, bob, 30, 30);
+            vm.warp(S + e * 1024 + 512);
             _refresh(s, alice);
             tiers[e] = decrypt(s.tierHandle(alice.addr), address(s), alice.key);
         }
         _reveal(s);
         _claim(s, alice);
-        payout = _d(s, s.rewardHandle(alice.addr), alice);
+        payout = _reward(s, alice);
     }
 
     function test_indistinguishableWeights() public {
-        FixedWeightSeason a = _newFixed(1000, 1_000_000, [uint64(3), 500, 2]);
-        FixedWeightSeason b = _newFixed(1000, 1_000_000, [uint64(4), 500, 2]);
-        uint8[5] memory ta;
-        uint8[5] memory tb;
+        FixedWeightSeason a = _newFixed(1024, 1_000_000, [uint64(300), 500]);
+        FixedWeightSeason b = _newFixed(1024, 1_000_000, [uint64(300), 504]);
+        uint8[4] memory ta;
+        uint8[4] memory tb;
         uint64 payA = _runAttacker(a, ta);
         vm.warp(T0);
         uint64 payB = _runAttacker(b, tb);
-        for (uint256 e; e < 5; ++e) {
-            assertEq(ta[e], tb[e]);
+        for (uint256 e; e < 4; ++e) {
+            assertEq(ta[e], e);
+            assertEq(tb[e], e);
         }
-        assertEq(ta[0], 0);
-        assertEq(ta[1], 1);
-        assertEq(ta[2], 2);
-        assertEq(ta[3], 3);
-        assertEq(ta[4], 3);
         assertNotEq(payA, payB);
-        assertEq(a.revealedWeights(0), 3);
-        assertEq(b.revealedWeights(0), 4);
+        assertEq(a.revealedWeights(1), 500);
+        assertEq(b.revealedWeights(1), 504);
     }
 
-    function testFuzz_transcriptMonotone(uint16[5] memory dep, uint16[5] memory wdr) public {
-        FixedWeightSeason s = _newFixed(1000, 1_000_000, [uint64(3), 5, 2]);
+    /// @dev acc only grows, so a tier never falls, whatever the deposits, withdrawals and lock requests.
+    function testFuzz_transcriptMonotone(uint16[4] memory dep, uint16[4] memory lockReq, uint16[4] memory wdr) public {
+        FixedWeightSeason s = _newFixed(1024, 1_000_000, [uint64(300), 500]);
         _approve(s);
-        _setup(s, 1e9, 3, 10_000, 1_000_000, 10_000_000);
+        _setup(s, 10_000, 100_000, 400_000);
         _fund(s);
         uint8 prev;
-        bool prevHeld = true;
-        uint256 drops;
-        for (uint256 e; e < 5; ++e) {
-            vm.warp(S + e * 1000 + 500);
-            uint64 d = e == 0 ? uint64(bound(dep[0], 1, 1000)) : uint64(dep[e] % 1000);
-            if (d > 0) _dep(s, alice, d);
-            uint64 w = uint64(wdr[e] % 1100);
-            if (w > 0) _wd(s, alice, w);
+        for (uint256 e; e < 4; ++e) {
+            vm.warp(S + e * 1024 + 512);
+            _dep(s, alice, uint64(dep[e] % 1000), uint64(lockReq[e] % 1100));
+            _wd(s, alice, uint64(wdr[e] % 1100));
             _refresh(s, alice);
             uint8 t = decrypt(s.tierHandle(alice.addr), address(s), alice.key);
-            bool h = s.held(alice.addr);
-            if (t < prev) {
-                assertTrue(prevHeld && !h, "tier fell without a held flip");
-                ++drops;
-            }
+            assertGe(t, prev, "tier fell");
             prev = t;
-            prevHeld = h;
         }
-        assertLe(drops, 1);
     }
 }

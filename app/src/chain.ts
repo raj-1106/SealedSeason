@@ -11,18 +11,16 @@ export const USDC = "0xf468c93b4f9c5fc72698d0674b7c5c61ced124dc" as Address;
 export const EXPLORER = "https://testnet.bscscan.com";
 const RPC = "https://bsc-testnet.bnbchain.org";
 
-// Season: ?season=0x.. , else VITE_SEASON, else a finished test season.
-const DEFAULT_SEASON = "0x6f475f519f5b88e73845275362ca7b0101507f5a";
-const DEFAULT_REVEAL_TX = "0xf532c88f72b00687d467d4ed5171812a8f0710be4352cc3accd4ed54c3b28e5a";
+// Season: ?season=0x.. , else VITE_SEASON. There is no built-in default.
 const envSeason: string | undefined = import.meta.env.VITE_SEASON || undefined;
 const fromUrl = new URLSearchParams(location.search).get("season");
-export const seasonInput = fromUrl ?? envSeason ?? DEFAULT_SEASON;
-export const SEASON: Address | undefined = isAddress(seasonInput) ? seasonInput : undefined;
+export const seasonInput: string | undefined = fromUrl ?? envSeason;
+export const SEASON: Address | undefined = seasonInput !== undefined && isAddress(seasonInput) ? seasonInput : undefined;
 /** True when the address came from the link, not from this app's own setting. */
-export const seasonFromLink = !!SEASON && fromUrl !== null && fromUrl.toLowerCase() !== (envSeason ?? DEFAULT_SEASON).toLowerCase();
+export const seasonFromLink = !!SEASON && fromUrl !== null && fromUrl.toLowerCase() !== envSeason?.toLowerCase();
 
 const isSeason = (a?: string) => !!a && !!SEASON && a.toLowerCase() === SEASON.toLowerCase();
-const revealTx: string | undefined = isSeason(DEFAULT_SEASON) ? DEFAULT_REVEAL_TX : isSeason(envSeason) ? import.meta.env.VITE_REVEAL_TX || undefined : undefined;
+const revealTx: string | undefined = isSeason(envSeason) ? import.meta.env.VITE_REVEAL_TX || undefined : undefined;
 export const revealLink = revealTx
   ? { href: `${EXPLORER}/tx/${revealTx}`, label: "submitReveal transaction" }
   : { href: `${EXPLORER}/address/${SEASON}#events`, label: "the contract's events" };
@@ -36,10 +34,8 @@ export const seasonAbi = parseAbi([
   "function epochLen() view returns (uint64)",
   "function numEpochs() view returns (uint64)",
   "function pool() view returns (uint64)",
-  "function minAcc() view returns (uint64)",
+  "function maxAcc() view returns (uint64)",
   "function maxParticipants() view returns (uint32)",
-  "function base(uint256) view returns (uint64)",
-  "function k(uint256) view returns (uint8)",
   "function setupDone() view returns (bool)",
   "function poolFunded() view returns (bool)",
   "function revealRequested() view returns (bool)",
@@ -49,21 +45,20 @@ export const seasonAbi = parseAbi([
   "function participantCount() view returns (uint256)",
   "function finalizedCount() view returns (uint256)",
   "function isParticipant(address) view returns (bool)",
-  "function held(address) view returns (bool)",
   "function claimed(address) view returns (bool)",
-  "function checkins(address) view returns (uint64)",
   "function lastRefreshEpoch(address) view returns (uint64)",
-  "function balanceHandle(address) view returns (bytes32)",
-  "function accHandle(address) view returns (bytes32)",
+  "function flexHandle(address) view returns (bytes32)",
+  "function lockedHandle(address) view returns (bytes32)",
+  "function accFHandle(address) view returns (bytes32)",
+  "function accLHandle(address) view returns (bytes32)",
   "function tierHandle(address) view returns (bytes32)",
   "function pointsHandle(address) view returns (bytes32)",
   "function rewardHandle(address) view returns (bytes32)",
   "function revealedWeights(uint256) view returns (uint64)",
-  "function revealedCaps(uint256) view returns (uint64)",
   "function revealedThresholds(uint256) view returns (uint64)",
   "function totalClear() view returns (uint64)",
   "function fundedClear() view returns (uint64)",
-  "function deposit(bytes32 amount, bytes proof)",
+  "function deposit(bytes32 amount, bytes32 lockedRequest, bytes proof)",
   "function withdraw(bytes32 amount, bytes proof)",
   "function refreshTier()",
   "function claim()",

@@ -2,95 +2,138 @@
 
 # Sealed Season
 
-**A liquidity-mining vault with encrypted deposits and reward weights sealed until the season ends.**
+**Lock or stay flexible, without knowing which pays more until the season ends.**
 
-Deposit cUSDC, earn a share of a reward pool, take your principal back. Built with Zama FHE for BNB Smart Chain testnet.
+A reward vault where deposits are encrypted and the two reward weights stay sealed, built with Zama FHE for BNB Smart Chain testnet. The code here is v2, which has run once on testnet with our own wallets.
 
 ![Solidity](https://img.shields.io/badge/Solidity-0.8.27-363636)
 ![Zama fhEVM](https://img.shields.io/badge/@fhevm%2Fsolidity-0.14.9-ffd208)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause--Clear-blue)](LICENSE)
 
 </div>
 
 ## What it is
 
-**Problem.** A points program with a public formula can be farmed: people optimise for the formula and drain the incentives. A hidden off-chain formula asks users to trust whoever holds it, and insiders can still use it.
+**Problem.** A points program with a public formula gets farmed: people optimise for the formula. A hidden off-chain formula asks users to trust whoever holds it, and insiders can still use it.
 
-**Solution.** Sealed Season computes points on chain under fully homomorphic encryption. The weights are drawn at random on chain inside public ranges, and the contract never gives the operator permission to decrypt them. Deposits are encrypted too. After the season, the weights and the total are made public with a proof from Zama's key management service (KMS), checked on chain.
+**Solution.** Each deposit is split into a flexible part and a locked part. Both earn points for balance x time, each with its own weight. The weights are drawn at random on chain inside public ranges, stored encrypted, and the contract never gives anyone permission to decrypt them before the reveal. So a user choosing to give up liquidity does not know what it will pay. Tier probing can narrow this down (see [Trust and limitations](#trust-and-limitations)).
 
-> **Known flaw in the deployed contract.** The sealed weights do not change payouts. The balance term is in base units x seconds (about 10^11), while the check-in and hold terms are about 10^3 at most, so the first weight cancels out of `points / total` and the other two are negligible. In practice rewards are split by capped balance-time. A fix is being designed.
+**History.** In v1 the sealed weights did not change payouts, because one term was many orders of magnitude larger than the others. v2 replaces the formula.
 
 ## How it works
 
-**Sealed setup.** The operator sets the public parameters (season window, pool size, weight ranges), then submits encrypted caps and tier thresholds. The contract draws three weights with `FHE.randEuint64`.
+**Sealed setup.** The operator deploys a season with a public window, epoch length, pool size and limits, submits three encrypted tier thresholds, and funds the pool. The contract draws `wF` in [256, 768) and `wL` in [384, 1408) with `FHE.randEuint64`.
 
-**Encrypted deposits.** Users deposit an ERC-7984 token. The contract accumulates balance × seconds under encryption, so a deposit withdrawn in the same block earns nothing.
-
-**Tiers, not points.** Once per epoch a user can refresh and decrypt their own tier (0 to 3). The contract gives nobody decrypt access to exact points, but after the reveal they can be inferred when participants are few (see [Trust and limitations](#trust-and-limitations)).
-
-**Reveal and claim.** After the end, anyone can finalize participants and request the reveal. `submitReveal` verifies the KMS signatures with `FHE.checkSignatures`. Each participant then claims principal plus `floor(points × pool / total)` as an encrypted transfer.
+**Encrypted split deposits.** A user deposits an ERC-7984 token and asks for part of it to be locked. Amount and split are encrypted. The flexible part can be withdrawn during the season. The locked part comes back at claim.
 
 ```
-P = w1·min(acc, c1) + (acc ≥ minAcc ? w2·min(c2, checkins) + (held ? w3 : 0) : 0)
+P      = wF * (min(accF, maxAcc) >> 10) + wL * (min(accL, maxAcc) >> 10)
+reward = floor(P * pool / total)
 ```
 
-`acc` is the time-integral of the balance, `checkins` counts tier refreshes, and `held` stays true until the first withdraw.
+`accF` and `accL` are balance x seconds for each part. The shift makes the scoring unit 1024 seconds. `maxAcc` is public and exists to prevent overflow.
+
+**Tiers, not points.** Once per epoch a user can refresh and decrypt their own tier (0 to 3). Nobody gets decrypt access to exact points.
+
+**Reveal and claim.** After the end, anyone can finalize participants and request the reveal. `submitReveal` checks the signatures of Zama's key management service (KMS) with `FHE.checkSignatures`. Each participant then claims both parts of the principal plus the reward, as one encrypted transfer.
+
+**Do the weights matter?** A test at real scale says yes. Two users put in 100 cUSDC each for 4 days, pool 50 cUSDC, alice 75/25 flexible/locked and bob 25/75:
+
+| Weights (wF, wL) | alice | bob |
+|---|---|---|
+| (600, 500) | 26.136363 | 23.863636 |
+| (300, 1200) | 17.5 | 32.5 |
+
+`test_realScale_weightsChangePayoutByMoreThanFivePercent` in [test/SealedSeason.t.sol](test/SealedSeason.t.sol). The difference is 33.04% for alice and 36.19% for bob.
+
+## Screenshots
+
+The v2 app. **All three use simulated data:** the RPC responses were mocked in a headless browser, and no season exists at the addresses shown.
+
+**Join (simulated data)**
+
+![Join page with mint, shield, operator approval and split deposit, simulated data](docs/images/join.png)
+
+**My Season (simulated data)**
+
+![My Season page with status, tier, withdraw and claim, simulated data](docs/images/my-season.png)
+
+**Reveal and audit (simulated data)**
+
+![Reveal page with revealed weights, thresholds and total, simulated data](docs/images/reveal.png)
 
 ## What is live today
 
-The full season loop has run once on BSC testnet with real FHE, using our own wallets and a 10-minute season. No outside user has used it. Tests run on the local `@fhevm/forge` cleartext stack, which checks logic and access rules but does no real encryption.
+**The hosted app is still v1.** v2 has run end to end on BSC testnet with real FHE, using our own wallets. No outside user has used either version.
 
-| Piece | Evidence |
-|---|---|
-| Vault contract | [contracts/SealedSeason.sol](contracts/SealedSeason.sol) |
-| 55 tests passing, including access-rule, reveal-proof and payout checks | `forge test` |
-| Indistinguishability example at dust-scale deposits only: two weight vectors give the same tier sequence but different payouts. It does not hold at realistic amounts (see the known flaw) | `test_indistinguishableWeights` in [test/SealedSeason.t.sol](test/SealedSeason.t.sol) |
-| HCU (FHE compute cost) per function, all under the per-transaction limits | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
-| Testnet run, 53 of 53 checks passed: deposit, refused decrypts, reveal with on-chain proof check, claim | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md), [scripts/e2e.ts](scripts/e2e.ts) |
-| Web app (join, my season, reveal and audit) | [sealed-season.vercel.app](https://sealed-season.vercel.app/), [app/](app/) |
-| Browser run with a real wallet (the operator's own, the only participant): deposit, withdraw, decrypt balance and tier, claim, decrypt reward, verify reward | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
-| Test season contract on chain 97, source verified | [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) |
+| Piece | Version | Evidence |
+|---|---|---|
+| Finished test season, source verified | v1 | [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) |
+| End-to-end run on that season, 53 of 53 checks | v1 | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
+| Second test season, used from a browser wallet | v1 | [`0x7990e3A36d8a2B73Df4DF0dB99675710b9BA79B0`](https://testnet.bscscan.com/address/0x7990e3A36d8a2B73Df4DF0dB99675710b9BA79B0) |
+| Hosted web app, built from the v1 code | v1 | [sealed-season.vercel.app](https://sealed-season.vercel.app/) |
+| Vault contract | v2 | [contracts/SealedSeason.sol](contracts/SealedSeason.sol) |
+| End-to-end testnet run, 78 of 78 checks, on [`0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb`](https://testnet.bscscan.com/address/0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb) | v2 | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
+| 61 tests passing on the local cleartext stack | v2 | `forge test` |
+| HCU (FHE compute cost) per function, all under the per-transaction limits, local measurement | v2 | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
+| Web app for v2, run locally. One browser run with a real wallet (the operator's own, the only participant): deposit, claim, reward verification | v2 | [app/](app/), [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
+
+The local `@fhevm/forge` stack checks logic and access rules. It does no real encryption.
 
 **Not done yet**
 
-- A public season with outside users
-- Security audit
+- Updating the hosted app to v2.
+- A public season with outside users.
+- Security audit.
 
 ## Live deployment
 
-A finished test season is at [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) on chain 97; every transaction is listed in [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md). The web app is hosted at [sealed-season.vercel.app](https://sealed-season.vercel.app/) and shows this season by default. The vault uses these existing mock tokens:
+The only v2 season so far was a finished 15-minute test run, and the v1 seasons are finished too. Transactions are listed in [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md).
+
+**App pages** (v2 code):
+
+| Page | What it does |
+|---|---|
+| Join | Mint mock USDC, shield it into cUSDC, approve the season as operator, deposit with a locked amount |
+| My Season | Decrypt your balances and tier, refresh the tier, withdraw flexible funds, claim, emergency withdraw |
+| Reveal and audit | Read the revealed values, recompute your own reward, try decrypts that should be refused |
+
+**How Zama is used.** The contract uses `@fhevm/solidity` for encrypted math, random weights, access control and the KMS proof check, with `ZamaBscConfig` for BSC testnet. The token interface is OpenZeppelin's ERC-7984. The app and scripts use `@zama-fhe/sdk` to encrypt inputs and decrypt values.
+
+**How BNB is used.** The target chain is BNB Smart Chain testnet (chain 97). Gas is paid in tBNB. The season uses these existing mock tokens:
 
 | Token | Address |
 |---|---|
 | cUSDC mock (ERC-7984) | `0xbD875FBC6048461f703691793049Da082CeF9e78` |
 | USDC mock | `0xf468c93b4f9c5fc72698d0674b7c5c61ced124dc` |
 
-**How Zama and BNB are used.** The contract uses `@fhevm/solidity` for encrypted math, random weights, access control and proof checks, with `ZamaBscConfig` for the BSC network settings. The token interface is OpenZeppelin's ERC-7984. The web app and the script use `@zama-fhe/sdk` to encrypt inputs and decrypt values.
-
 ## Trust and limitations
 
-Full table and leak math: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
+Full table and calculations: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 
 | Item | Everyone | The user | The operator |
 |---|---|---|---|
 | Weights | after reveal | after reveal | after reveal |
-| Caps and thresholds | after reveal | after reveal | always (they set them) |
-| Balance and deposit amounts | no access* | own | no access* |
+| Tier thresholds | after reveal | after reveal | always (they set them) |
+| Balances and amounts | no access* | own | no access* |
 | Points | no access* | no access; can compute their own after reveal | no access* |
 | Tier | never | own | never |
 | Total points | after reveal | after reveal | after reveal |
 | Reward | no access* | own | no access* |
 
-\* "No access" means the contract gives no decrypt permission. It does not mean the value stays unknown after the reveal.
+\* "No access" means the contract gives no decrypt permission. It does not mean the value stays unknown.
 
-- **Public:** participant addresses, timing of deposits, withdrawals and refreshes, check-in counts, whether someone has ever withdrawn, pool size, every amount wrapped (shielded) from USDC into cUSDC, and any amount unwrapped to USDC.
-- **Privacy after the reveal depends on having enough independent participants.** The total points become public, and each participant can compute their own. With 2 participants, total minus your own points is the other's exact points; from those follow their reward and, if they are under the cap c1, their balance-time, and with the public transaction times roughly their deposit. With 1 participant, the total is their points. With more, all the others could collude to do the same to the one left. The finished test season had 2 participants, so this applies to it.
-- **Weights currently have no effect on payouts** (see the known flaw above), so the probing bound below protects nothing yet.
-- **Weights can be partly probed.** With 5 epochs, one address sees at most 112 distinct tier sequences (6.8 bits). Several funded addresses can still learn the rough ordering of the weights.
-- **The operator can farm the caps,** because they chose them.
-- **Participant slots can be squatted:** a zero deposit takes one of the capped slots.
-- **Principal is locked from the season end until the reveal.** If no reveal happens within 7 days, `emergencyWithdraw` returns principal only.
+- **The weak point.** Someone who never needs the money back will lock anyway, because locking pays more on average (`wL > wF` for about 86% of weight pairs). The sealed weights matter mostly to people who value liquidity.
+- **Tiers can leak the weight ratio.** A prober with several funded wallets who knows the thresholds can learn a lot early in the season. Calculated for the public preset: 16 wallets and about 1,800 cUSDC for one day settle whether locking pays more in about 89% of draws. Nothing in the contract prevents it, and the mock token is free to mint.
+- **Thresholds are only partly hidden.** The test values are public in `scripts/deploy.ts`. The public preset scales each by an unprinted random 70% to 140%, so a prober still knows the rough range. The operator's own script picks them, so the operator could record them. Hiding them raises the cost of probing but does not prevent it: the ratio `wL / wF` [can be recovered without them](docs/CONFIDENTIALITY.md#if-the-prober-does-not-know-the-thresholds).
+- **Privacy after the reveal needs several independent participants.** The total becomes public. With 2 participants, total minus your own points is the other's exact points.
+- **Public:** participant addresses, the timing of deposits, withdrawals and refreshes, the pool size, and amounts wrapped into or unwrapped from cUSDC.
+- **Splitting across wallets gets around `maxAcc`.**
+- **Participant slots can be squatted:** a zero deposit takes one of them.
+- **Principal is locked from the season end until the reveal.** If there is no reveal 7 days after the end, `emergencyWithdraw` returns principal only.
+- **Emergency withdraw before being finalized changes the split.** The user is then scored with a zero balance since their last touch. If the reveal still happens, the others' shares are larger, and the rescued user's share stays in the contract. Calling `finalize` for everyone soon after the end avoids the first effect.
 - **The pool has no recovery path.** If rewards are disabled or never revealed, it stays in the contract.
-- **Not audited.** Testnet only.
+- **Not audited.** Testnet and mock tokens only.
 
 ## Under the hood
 
@@ -99,10 +142,10 @@ Full table and leak math: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 | [contracts/](contracts/) | `SealedSeason.sol`, one season per deployment |
 | [test/](test/) | Forge tests, HCU measurements, mocks |
 | [app/](app/) | Web app (Vite, React) |
-| [scripts/](scripts/) | End-to-end run, test-season deploy, keeper (`keeper.ts`) and SDK setup |
-| [docs/](docs/) | Spec, confidentiality, HCU |
+| [scripts/](scripts/) | Deploy (`deploy.ts`), keeper (`keeper.ts`), end-to-end run (`e2e.ts`), SDK setup |
+| [docs/](docs/) | Spec, confidentiality, deployments, design, HCU |
 
-`finalize` takes at most 7 participants per transaction because of the 20M HCU limit.
+`finalize` takes at most 6 participants per transaction because of the 20M HCU limit. A full public season of 500 needs at least 84 `finalize` transactions before the reveal can be requested. Each costs 2,938,000 HCU per user, while joining costs 1,291,064.
 
 ## Setup and checks
 
@@ -115,21 +158,25 @@ forge test
 npx tsc -p .
 ```
 
-Run the web app locally with `npm run app` (http://localhost:5173), or build it with `npm run build:app`. It shows a finished test season by default. To pick another season, add `?season=0x...` to the URL or set `VITE_SEASON` (in the shell or `app/.env`; `VITE_REVEAL_TX` optionally sets its reveal transaction link).
+Run the web app with `npm run app` (http://localhost:5173), or build it with `npm run build:app`. It has no default season: add `?season=0x...` to the URL or set `VITE_SEASON` (in the shell or `app/.env`; `VITE_REVEAL_TX` optionally sets the reveal transaction link). It works only with a v2 season.
 
-The testnet run sends real transactions and takes about 17 minutes. Copy `.env.example` to `.env`, fill in testnet-only keys that hold tBNB, then:
+The scripts send real transactions on chain 97. Copy `.env.example` to `.env` and fill in testnet-only keys that hold tBNB.
 
 ```bash
 forge build
-npx tsx scripts/e2e.ts --yes
+npx tsx scripts/deploy.ts --yes              # 1-hour test season
+npx tsx scripts/deploy.ts --yes --public     # 4-day public season
+npx tsx scripts/keeper.ts 0xSeason --yes     # settle an ended season
+npx tsx scripts/e2e.ts --yes                 # end-to-end run, about 25 minutes
 ```
 
 ## Documentation
 
 - [Spec](docs/SPEC.md)
-- [Testnet deployments](docs/DEPLOYMENTS.md)
 - [Confidentiality](docs/CONFIDENTIALITY.md)
 - [HCU costs](docs/HCU.md)
+- [Design record for v2](docs/DESIGN_V2.md)
+- [Testnet deployments (v1)](docs/DEPLOYMENTS.md)
 
 ## License
 

@@ -1,8 +1,58 @@
 # Deployments (BSC testnet, chain 97)
 
-## End-to-end run, 2026-12-25
+## v2 end-to-end run, 2026-12-26
 
-53 checks passed, 0 failed (`scripts/e2e.ts`). A short test season with our own wallets, not a public season. The revealed weights did not affect the rewards: they follow capped balance-time (see the known flaw in the README).
+78 checks passed, 0 failed (`scripts/e2e.ts`). A 15-minute test season with our own wallets, not a public season.
+
+- Season contract: [`0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb`](https://testnet.bscscan.com/address/0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb) (source not verified on BscScan)
+- Revealed weights: flexible 335, locked 1161
+- Rewards from a 50 cUSDC pool, in base units (6 decimals): A 20609103, B 29390896
+
+| Step | Transaction |
+|---|---|
+| 0 mint USDC B | [`0xc2ed241f10e356562dd4b93f9f195afff7dae26463292ec44f967f2338f3f789`](https://testnet.bscscan.com/tx/0xc2ed241f10e356562dd4b93f9f195afff7dae26463292ec44f967f2338f3f789) |
+| 0 shield B | [`0x65008e15a0f732fd746e46fc596a3ab7fbe23cb3f741f57cc0a424c7ddcd417f`](https://testnet.bscscan.com/tx/0x65008e15a0f732fd746e46fc596a3ab7fbe23cb3f741f57cc0a424c7ddcd417f) |
+| 0 setOperator operator | [`0xdf33133864112a395ff81cb1290975e4d986030d55488067d4bf56a4f6b0cc60`](https://testnet.bscscan.com/tx/0xdf33133864112a395ff81cb1290975e4d986030d55488067d4bf56a4f6b0cc60) |
+| 0 setOperator A | [`0xbdafb6ecc2ffa5a81f172301f4ef22963ad57bc11bda7431e3a52fa82d49a07a`](https://testnet.bscscan.com/tx/0xbdafb6ecc2ffa5a81f172301f4ef22963ad57bc11bda7431e3a52fa82d49a07a) |
+| 0 setOperator B | [`0x34d44b4681110d35b4f29305d7baeee6dd1c6af4761199d065923760ba1d5ec5`](https://testnet.bscscan.com/tx/0x34d44b4681110d35b4f29305d7baeee6dd1c6af4761199d065923760ba1d5ec5) |
+| 1 deploy | [`0xa10ff2ef29bbb52961edcd6525367685ed97d1657adaad323819640e99595749`](https://testnet.bscscan.com/tx/0xa10ff2ef29bbb52961edcd6525367685ed97d1657adaad323819640e99595749) |
+| 1 setup | [`0xa185d7ba72c1be40ea8347995a09835c0d7036cf4cd16d415f66a7036af64b19`](https://testnet.bscscan.com/tx/0xa185d7ba72c1be40ea8347995a09835c0d7036cf4cd16d415f66a7036af64b19) |
+| 2 fundPool | [`0xbb09b6c4d488f7d53fa3e3f40c3bb62836458f284b84c2c078a8b7839e6e256b`](https://testnet.bscscan.com/tx/0xbb09b6c4d488f7d53fa3e3f40c3bb62836458f284b84c2c078a8b7839e6e256b) |
+| 3 deposit A | [`0x431a9ad99546d290cf88dc30a217dd322ccbdc5d1722234dc6ee23ee1a01304a`](https://testnet.bscscan.com/tx/0x431a9ad99546d290cf88dc30a217dd322ccbdc5d1722234dc6ee23ee1a01304a) |
+| 3 deposit B | [`0xb8ef80f1572999cf72bcb2abf795ef29bbd1d967fd4f9a3bdae64c9d9844decc`](https://testnet.bscscan.com/tx/0xb8ef80f1572999cf72bcb2abf795ef29bbd1d967fd4f9a3bdae64c9d9844decc) |
+| 3 top-up B (lock request above amount) | [`0x4b0f9df30b82e0f6dc8e54b33477ae8519f9789bfacfddff62813bc258ba2c97`](https://testnet.bscscan.com/tx/0x4b0f9df30b82e0f6dc8e54b33477ae8519f9789bfacfddff62813bc258ba2c97) |
+| 3 deposit B above wallet balance | [`0x1edc2f612c65fed82b24d1eb89f22dae24875c33fc4c80134105bcf3a6da4d09`](https://testnet.bscscan.com/tx/0x1edc2f612c65fed82b24d1eb89f22dae24875c33fc4c80134105bcf3a6da4d09) |
+| 4 refreshTier A | [`0x340c250f3f5e3596a455ee7c39922d3eeae2e00fbb6f30dae8ae93b29d0afc67`](https://testnet.bscscan.com/tx/0x340c250f3f5e3596a455ee7c39922d3eeae2e00fbb6f30dae8ae93b29d0afc67) |
+| 4 refreshTier B | [`0x15eae74614c39df2e7e95f979e270365f9b94ef718bba98bac399808e26b27a6`](https://testnet.bscscan.com/tx/0x15eae74614c39df2e7e95f979e270365f9b94ef718bba98bac399808e26b27a6) |
+| 5 withdraw A | [`0x5538e9909844d73498cbbc4f8921715d70a7d01b9359c134b227e9df693cc8d8`](https://testnet.bscscan.com/tx/0x5538e9909844d73498cbbc4f8921715d70a7d01b9359c134b227e9df693cc8d8) |
+| 5 withdraw B | [`0x5eccae8a9b20df36ff4200b0d3f4122a81d1f438df2cf9268612d33d2600e4e5`](https://testnet.bscscan.com/tx/0x5eccae8a9b20df36ff4200b0d3f4122a81d1f438df2cf9268612d33d2600e4e5) |
+| 6 finalize | [`0xc0c0c8e07b7ae69afa694b5df7aa5205ee5b8b1d792d3c7258a8daee1d69c3b2`](https://testnet.bscscan.com/tx/0xc0c0c8e07b7ae69afa694b5df7aa5205ee5b8b1d792d3c7258a8daee1d69c3b2) |
+| 7 requestReveal | [`0xaee9d31f2fee1862e295dc2cc07272acaffe8b8623f40db8135c56e1e50abcf8`](https://testnet.bscscan.com/tx/0xaee9d31f2fee1862e295dc2cc07272acaffe8b8623f40db8135c56e1e50abcf8) |
+| 9 submitReveal | [`0x083a5c109ac52cb830898d64cf3ba6142c0c294f7d7df262b01096c90aa59fee`](https://testnet.bscscan.com/tx/0x083a5c109ac52cb830898d64cf3ba6142c0c294f7d7df262b01096c90aa59fee) |
+| 10 claim A | [`0x4945402378fa4a23bec512e1c90e41b77132e8b2898693983450be70a49643a8`](https://testnet.bscscan.com/tx/0x4945402378fa4a23bec512e1c90e41b77132e8b2898693983450be70a49643a8) |
+| 10 claim B | [`0x9fbfac1fee04a8cd9e02e2a00e876178f5d4fa203efec14e982223842f66f679`](https://testnet.bscscan.com/tx/0x9fbfac1fee04a8cd9e02e2a00e876178f5d4fa203efec14e982223842f66f679) |
+
+## v2 browser test season, 2026-12-26
+
+For testing the v2 web app with our own wallets. 09:11:31 to 10:11:31 UTC (`scripts/deploy.ts`, test preset).
+
+- Season contract: [`0x21a2197BCAc50ef1aB66CaBc063621548313AD0f`](https://testnet.bscscan.com/address/0x21a2197BCAc50ef1aB66CaBc063621548313AD0f)
+- Deploy: [`0xbff7c5c141d1007c8eb399b7c9317fdd9fb1d008f6b29c46ab559f2fef97685c`](https://testnet.bscscan.com/tx/0xbff7c5c141d1007c8eb399b7c9317fdd9fb1d008f6b29c46ab559f2fef97685c)
+- Fund pool: [`0x6ef2f8fa45753318c6418af0f34d96db131f6015a5565f970a57544fa968dcf1`](https://testnet.bscscan.com/tx/0x6ef2f8fa45753318c6418af0f34d96db131f6015a5565f970a57544fa968dcf1)
+
+Result: one participant, the operator's own wallet, using the app run locally. Deposit, claim and reward decrypt (50 cUSDC, the whole pool) worked, and "Verify my reward" matched the recomputed value. Settled with `scripts/keeper.ts`:
+
+- finalize: [`0x3efb281413a825ffe9daf44273930cc81cc43969dc9ec9443208fbe3f10e8671`](https://testnet.bscscan.com/tx/0x3efb281413a825ffe9daf44273930cc81cc43969dc9ec9443208fbe3f10e8671)
+- requestReveal: [`0xe22bc80acf9602793c3ea6a52bc196716e47d708741e9af998ff7d3a00c4e922`](https://testnet.bscscan.com/tx/0xe22bc80acf9602793c3ea6a52bc196716e47d708741e9af998ff7d3a00c4e922)
+- submitReveal: [`0xf6e0fbe8cce022242d58a96e88ccd26730df08430f2c756eadca7b56cf4338e9`](https://testnet.bscscan.com/tx/0xf6e0fbe8cce022242d58a96e88ccd26730df08430f2c756eadca7b56cf4338e9)
+
+## v1 records
+
+**Everything below is v1.** The contract at these addresses is not the file now in `contracts/`: the v1 source of the first season is verified on BscScan. The scripts named below have since been changed for v2. In v1 the sealed weights did not change payouts, which is why v2 exists.
+
+### End-to-end run, 2026-12-25
+
+53 checks passed, 0 failed (`scripts/e2e.ts`). A short test season with our own wallets, not a public season. The revealed weights did not affect the rewards: they follow capped balance-time (see "History" under [What it is](../README.md#what-it-is) in the README).
 
 - Season contract: [`0x6f475f519f5b88e73845275362ca7b0101507f5a`](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a) ([source verified](https://testnet.bscscan.com/address/0x6f475f519f5b88e73845275362ca7b0101507f5a#code))
 - Token (cUSDC mock): `0xbD875FBC6048461f703691793049Da082CeF9e78`
@@ -34,7 +84,7 @@
 | 10 claim A | [`0xf5fa1359176836da4438bba142c48b5de139badeb2084ca2d7bfffc1f0270159`](https://testnet.bscscan.com/tx/0xf5fa1359176836da4438bba142c48b5de139badeb2084ca2d7bfffc1f0270159) |
 | 10 claim B | [`0x96b9f5dccc7a5fee7671dfdb279027712b2b4e32b019dde2a78ee71b9bef10ce`](https://testnet.bscscan.com/tx/0x96b9f5dccc7a5fee7671dfdb279027712b2b4e32b019dde2a78ee71b9bef10ce) |
 
-## Browser test season, 2026-12-25
+### Browser test season, 2026-12-25
 
 For testing the web app with our own wallets. 17:23:50 to 18:23:50 UTC, 10-minute epochs, pool 50 cUSDC (`scripts/deploy.ts`).
 

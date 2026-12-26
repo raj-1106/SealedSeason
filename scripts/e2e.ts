@@ -5,19 +5,19 @@
 // Writes logs/e2e-<timestamp>.json. Exit code is non-zero if any check FAILs.
 //
 // Season parameters and why:
-//   epochLen 120s x 5 epochs, base [1,1,1], k [8,8,8] => each weight w_i in [1, 257).
-//   pool 50 cUSDC. A deposits 300 at epoch 0, B deposits 100 at epoch 2.
-//   acc is cUSDC base units x seconds. A's acc at refresh (~240s in) is ~7e10, at the end ~1.8e11.
-//   c1 (acc cap) = 1e11: caps A's final acc (so the min() is exercised) but not B's (~4e10).
-//   c2 (check-in cap) = 3 epochs. A refreshes once, so min(c2, checkins) = 1 (cap not hit, by design).
-//   t = [1e10, 1e11, 1e12]: with A's refresh acc ~7.2e10 and w1 in 1..256, P ~ w1*7.2e10, so
-//   tier is >= 1 always and rises with the random w1 (w1>=2 -> 2, w1>=14 -> 3; 1e12/7.2e10 = 13.9).
-//   Tiers are not trivial and depend on the operator-blind weights, which is the point of the check.
-//   minAcc = 1e9: the check-in and held terms count only once acc >= minAcc. Every path here clears
-//   it by >= 36x: A at refresh ~7.2e10, A at finalize ~1.8e11, B at finalize ~3.6e10 (100e6 x ~360s).
-//   So the w2/w3 terms are exercised for both users.
-//   maxC1 = 1e12 (>= c1 = 1e11, so the contract clamp is a no-op here), maxParticipants = 100.
-//   Contract bound: 100 * (257*1e12 + 257*5 + 257) ~ 2.6e16 << 2^64, so the constructor accepts it.
+//   epochLen 150s x 6 epochs, pool 50 cUSDC, maxParticipants 100. Weights are drawn on chain: wF in [256, 768),
+//   wL in [384, 1408). Points are wF * (min(accF, maxAcc) >> 10) + wL * (min(accL, maxAcc) >> 10), with acc in cUSDC
+//   base units x seconds.
+//   A deposits 300 at epoch 0 asking to lock 50 (mostly flexible). B deposits 200 at epoch 2 asking to lock 180, then
+//   20 asking to lock 50, so only the 20 received is locked (mostly locked: 20 flexible, 200 locked). B then tries to
+//   deposit 1 base unit more than its wallet holds: the token moves 0, so nothing may be locked either.
+//   After the tier refresh A withdraws 100 and B asks for 1000, which may only take B's 20 flexible.
+//   maxAcc = 1.3e11: A's final flexible acc is above it (at least 150 cUSDC for 900s, plus 100 more until the withdraw), so the min()
+//   is exercised. Every other part stays below it (B's locked is at most 200 cUSDC x 600s = 1.2e11).
+//   t = [2e10, 5e10, 8e10], refresh at epoch 3 (about 450s in). A has accF ~ 1.1e11 and accL ~ 2.3e10, so P is
+//   about 3.7e10 to 1.1e11 and the tier is 1, 2 or 3 depending on the weights. B has accL ~ 3e10 to 4e10 (150 to 200s), so P is
+//   about 1.2e10 to 5.8e10 and the tier is 0, 1 or (at a high wL) 2. Tiers depend on weights the operator cannot see, which is the point.
+//   Contract bound: 100 * (767 + 1407) * (1.3e11 >> 10) ~ 2.8e13 << 2^64, so the constructor accepts it.
 import { generatePrivateKey } from "viem/accounts";
 import {
   createPublicClient, decodeAbiParameters, getContractAddress, http, parseAbi,
@@ -29,7 +29,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 // Guard 1 (before any env read or client creation): explicit consent.
 if (!process.argv.includes("--yes")) {
   console.error(
-    "Refusing to run: this script sends ~15-25 real transactions on BSC testnet (chain 97) and takes ~17 minutes.\n" +
+    "Refusing to run: this script sends ~20-30 real transactions on BSC testnet (chain 97) and takes about 25 minutes (estimate, not yet run).\n" +
       "Re-run with --yes to proceed.",
   );
   process.exit(2);
@@ -38,20 +38,27 @@ if (!process.argv.includes("--yes")) {
 const { makeSdk, need } = await import("./lib/sdk.ts");
 
 const U = 1_000_000n; // 1 cUSDC (6 decimals)
-const EPOCH_LEN = 120n;
-const NUM_EPOCHS = 5n;
+const EPOCH_LEN = 150n;
+const NUM_EPOCHS = 6n;
 const START_LEAD = 360n; // seconds from "now" to season start: covers deploy, encrypt, setup, fundPool
-const BASE = [1n, 1n, 1n] as const;
-const K = [8, 8, 8] as const;
 const POOL = 50n * U;
 const DEP_A = 300n * U;
-const DEP_B = 100n * U;
-const CAPS = [100_000_000_000n, 3n] as const;
-const THRESH = [10_000_000_000n, 100_000_000_000n, 1_000_000_000_000n] as const;
-const MIN_ACC = 1_000_000_000n;
-const MAX_C1 = 1_000_000_000_000n;
+const LOCK_A = 50n * U;
+const DEP_B = 200n * U;
+const LOCK_B = 180n * U;
+const TOP_B = 20n * U;
+const TOP_LOCK_B = 50n * U; // more than TOP_B, so only TOP_B is locked
+const WITHDRAW_A = 100n * U; // below A's flexible part
+const WITHDRAW_B = 1000n * U; // above everything B holds
+const MAX_ACC = 130_000_000_000n;
+const THRESH = [20_000_000_000n, 50_000_000_000n, 80_000_000_000n] as const;
 const MAX_PARTICIPANTS = 100;
-const NEED = { operator: POOL, A: DEP_A, B: DEP_B } as const; // minimum cUSDC per signer
+const NEED = { operator: POOL, A: DEP_A, B: DEP_B + TOP_B } as const; // minimum cUSDC per signer
+
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
+// Same order as the contract: cap, then shift, then multiply.
+const points = ([wF, wL]: readonly [bigint, bigint], accF: bigint, accL: bigint, maxAcc: bigint) =>
+  wF * (min(accF, maxAcc) >> 10n) + wL * (min(accL, maxAcc) >> 10n);
 
 const tokenAbi = parseAbi([
   "function setOperator(address operator, uint48 until)",
@@ -101,9 +108,10 @@ async function main() {
 
   console.log("Plan (chain 97):");
   console.log(` operator ${addr.operator}\n user A  ${addr.A}\n user B  ${addr.B}\n token    ${CUSDC}`);
-  console.log(` season: ${NUM_EPOCHS} epochs x ${EPOCH_LEN}s, pool ${POOL / U} cUSDC, deposits A ${DEP_A / U} / B ${DEP_B / U}`);
-  console.log(" txs: top up cUSDC if needed, setOperator x3, deploy, setup, fundPool, deposit x2, refreshTier,");
-  console.log("      finalize, requestReveal, submitReveal, claim x2. Then waits ~17 minutes in total.");
+  console.log(` season: ${NUM_EPOCHS} epochs x ${EPOCH_LEN}s, pool ${POOL / U} cUSDC`);
+  console.log(` A deposits ${DEP_A / U} (lock ${LOCK_A / U}), B deposits ${DEP_B / U} (lock ${LOCK_B / U}) + ${TOP_B / U} (lock ${TOP_LOCK_B / U})`);
+  console.log(" txs: top up cUSDC if needed, setOperator x3, deploy, setup, fundPool, deposit x4, refreshTier x2,");
+  console.log("      withdraw x2, finalize, requestReveal, submitReveal, claim x2. Takes about 25 minutes (estimate, not yet run).");
 
   const artifact = JSON.parse(readFileSync("out/SealedSeason.sol/SealedSeason.json", "utf8")) as {
     abi: Abi; bytecode: { object: Hex };
@@ -216,7 +224,7 @@ async function main() {
     start = now + START_LEAD;
     const deployTx = await op.walletClient.deployContract({
       abi, bytecode: artifact.bytecode.object, nonce: Number(n) + 1,
-      args: [CUSDC, start, end0(), EPOCH_LEN, POOL, [...BASE], [...K], MIN_ACC, MAX_C1, MAX_PARTICIPANTS],
+      args: [CUSDC, start, end0(), EPOCH_LEN, POOL, MAX_ACC, MAX_PARTICIPANTS],
     });
     log.txs["1 deploy"] = deployTx;
     console.log("1 deploy tx:", deployTx);
@@ -230,14 +238,11 @@ async function main() {
     console.log("season:", season, "start:", start, "end:", end0());
 
     const enc = await op.sdk.encrypt({
-      values: [
-        { type: "euint64", value: CAPS[0] }, { type: "euint64", value: CAPS[1] },
-        { type: "euint64", value: THRESH[0] }, { type: "euint64", value: THRESH[1] }, { type: "euint64", value: THRESH[2] },
-      ],
+      values: THRESH.map((value) => ({ type: "euint64" as const, value })),
       contractAddress: season, userAddress: addr.operator,
     });
     const ev = enc.encryptedValues;
-    await write(op, "1 setup", "setup", [[ev[0], ev[1]], [ev[2], ev[3], ev[4]], enc.inputProof]);
+    await write(op, "1 setup", "setup", [[ev[0], ev[1], ev[2]], enc.inputProof]);
     check("1 setupDone", (await read<boolean>("setupDone")) === true);
   });
 
@@ -251,62 +256,106 @@ async function main() {
     check("2 poolFunded", (await read<boolean>("poolFunded")) === true);
   });
 
-  // ---- 3. deposits at different times
-  const deposit = async (label: string, who: typeof op, amount: bigint) => {
+  // ---- 3. deposits at different times, with different flexible / locked splits
+  /** Decrypt the caller's own value; an uninitialized handle counts as 0. */
+  const own = async (who: typeof op, getter: string) => {
+    const h = await read<Hex>(getter, [who.account.address]);
+    return h === zeroHash ? 0n : dec(who, h, season!);
+  };
+  const parts = async (who: typeof op) => ({ flex: await own(who, "flexHandle"), locked: await own(who, "lockedHandle") });
+  const deposit = async (label: string, who: typeof op, amount: bigint, lockRequest: bigint) => {
+    const walletBefore = await cBal(who);
+    const before = await parts(who);
     const enc = await who.sdk.encrypt({
-      values: [{ type: "euint64", value: amount }], contractAddress: season!, userAddress: who.account.address,
+      values: [{ type: "euint64", value: amount }, { type: "euint64", value: lockRequest }],
+      contractAddress: season!, userAddress: who.account.address,
     });
-    await write(who, label, "deposit", [enc.encryptedValues[0], enc.inputProof]);
+    await write(who, label, "deposit", [enc.encryptedValues[0], enc.encryptedValues[1], enc.inputProof]);
+    const received = walletBefore - (await cBal(who));
+    const after = await parts(who);
+    log.values[label] = { amount, lockRequest, received, ...after };
+    const lockedAdd = min(lockRequest, received);
+    check(`${label}: token moved ${amount <= walletBefore ? "the amount" : "nothing"}`,
+      received === (amount <= walletBefore ? amount : 0n), `received=${received}`);
+    check(`${label}: locked rose by min(request, received)`, after.locked - before.locked === lockedAdd,
+      `delta=${after.locked - before.locked} expected=${lockedAdd}`);
+    check(`${label}: flexible rose by the rest`, after.flex - before.flex === received - lockedAdd,
+      `delta=${after.flex - before.flex} expected=${received - lockedAdd}`);
   };
   await step("3 deposit A (epoch 0)", async () => {
     if (!season) throw new Error("no season");
     await waitUntil(start + 3n);
-    await deposit("3 deposit A", A, DEP_A);
+    await deposit("3 deposit A", A, DEP_A, LOCK_A);
     check("3 A is participant", (await read<boolean>("isParticipant", [addr.A])) === true);
   });
-  await step("3 deposit B (epoch 2)", async () => {
+  await step("3 deposits B (epoch 2)", async () => {
     if (!season) throw new Error("no season");
     await waitUntil(start + 2n * EPOCH_LEN + 3n);
-    await deposit("3 deposit B", B, DEP_B);
+    await deposit("3 deposit B", B, DEP_B, LOCK_B);
     check("3 B is participant", (await read<boolean>("isParticipant", [addr.B])) === true);
+    await deposit("3 top-up B (lock request above amount)", B, TOP_B, TOP_LOCK_B);
+    await deposit("3 deposit B above wallet balance", B, (await cBal(B)) + 1n, TOP_LOCK_B);
   });
 
-  // ---- 4. refreshTier A, decrypt tier and acc
-  let tierA: bigint | undefined;
-  let accAtRefresh: bigint | undefined;
-  let checkinsAtRefresh = 0n;
-  let heldAtRefresh = false;
-  await step("4 refreshTier A", async () => {
+  // ---- 4. refreshTier, decrypt tier and both accs (before any later touch changes them)
+  const atRefresh: Partial<Record<"A" | "B", { tier: bigint; accF: bigint; accL: bigint }>> = {};
+  await step("4 refreshTier A and B (epoch 3)", async () => {
     if (!season) throw new Error("no season");
-    await write(A, "4 refreshTier A", "refreshTier");
-    checkinsAtRefresh = BigInt(await read<bigint>("checkins", [addr.A]));
-    heldAtRefresh = await read<boolean>("held", [addr.A]);
-    tierA = await dec(A, await read<Hex>("tierHandle", [addr.A]), season);
-    accAtRefresh = await dec(A, await read<Hex>("accHandle", [addr.A]), season);
-    Object.assign(log.values, { tierA, accAtRefresh, checkinsAtRefresh, heldAtRefresh });
-    console.log("A tier:", tierA, "acc at refresh:", accAtRefresh);
-    check("4 A tier in 0..3", tierA >= 0n && tierA <= 3n, `tier=${tierA}`);
+    await waitUntil(start + 3n * EPOCH_LEN + 3n);
+    for (const [name, who] of [["A", A], ["B", B]] as const) {
+      await write(who, `4 refreshTier ${name}`, "refreshTier");
+      const tier = await own(who, "tierHandle");
+      const accF = await own(who, "accFHandle");
+      const accL = await own(who, "accLHandle");
+      atRefresh[name] = { tier, accF, accL };
+      console.log(`${name} tier:`, tier, "accF:", accF, "accL:", accL);
+      check(`4 ${name} tier in 0..3`, tier >= 0n && tier <= 3n, `tier=${tier}`);
+    }
+    log.values.atRefresh = atRefresh;
   });
 
-  // ---- 5. refused decrypts (before reveal, so weights are still private)
+  // ---- 5. withdraws take from the flexible part only
+  const withdraw = async (name: "A" | "B", who: typeof op, request: bigint) => {
+    const walletBefore = await cBal(who);
+    const before = await parts(who);
+    const enc = await who.sdk.encrypt({
+      values: [{ type: "euint64", value: request }], contractAddress: season!, userAddress: who.account.address,
+    });
+    await write(who, `5 withdraw ${name}`, "withdraw", [enc.encryptedValues[0], enc.inputProof]);
+    const got = (await cBal(who)) - walletBefore;
+    const after = await parts(who);
+    log.values[`withdraw${name}`] = { request, got, ...after };
+    const expect = min(request, before.flex);
+    check(`5 ${name} received min(request, flexible)`, got === expect, `got=${got} expected=${expect}`);
+    check(`5 ${name} flexible reduced by the same`, after.flex === before.flex - expect, `flex=${after.flex}`);
+    check(`5 ${name} locked part untouched`, after.locked === before.locked, `locked=${after.locked} was ${before.locked}`);
+  };
+  await step("5 withdraw A (partial) and B (over-request)", async () => {
+    if (!season) throw new Error("no season");
+    await withdraw("A", A, WITHDRAW_A);
+    await withdraw("B", B, WITHDRAW_B);
+  });
+
+  // refused decrypts (before reveal, so weights are still private)
   await step("5 refused decrypts", async () => {
     if (!season) throw new Error("no season");
     const tierH = await read<Hex>("tierHandle", [addr.A]);
     await refused("5 stranger decrypting A's tier", stranger, tierH);
+    await refused("5 stranger decrypting A's locked part", stranger, await read<Hex>("lockedHandle", [addr.A]));
     await refused("5 operator decrypting weightHandle(0)", op, await read<Hex>("weightHandle", [0n]));
+    await refused("5 operator decrypting weightHandle(1)", op, await read<Hex>("weightHandle", [1n]));
   });
 
   // ---- 6. finalize
-  let accFinal: Record<"A" | "B", bigint> = { A: 0n, B: 0n };
+  const accFinal = { A: { accF: 0n, accL: 0n }, B: { accF: 0n, accL: 0n } };
   await step("6 finalize", async () => {
     if (!season) throw new Error("no season");
     await waitUntil(end0() + 3n);
     await write(op, "6 finalize", "finalize", [[addr.A, addr.B]]);
     check("6 finalizedCount == 2", BigInt(await read<bigint>("finalizedCount")) === 2n);
-    accFinal = {
-      A: await dec(A, await read<Hex>("accHandle", [addr.A]), season),
-      B: await dec(B, await read<Hex>("accHandle", [addr.B]), season),
-    };
+    for (const [name, who] of [["A", A], ["B", B]] as const) {
+      accFinal[name] = { accF: await own(who, "accFHandle"), accL: await own(who, "accLHandle") };
+    }
     log.values.accFinal = accFinal;
     // P is allowThis only; the handle is initialized only after finalize, so test refusal here.
     const pA = await read<Hex>("pointsHandle", [addr.A]);
@@ -326,13 +375,13 @@ async function main() {
   await step("8 decryptPublicValues, 9 submitReveal", async () => {
     if (!season) throw new Error("no season");
     const handles = await read<Hex[]>("revealHandles");
-    check("8 revealHandles has 10 entries", handles.length === 10);
+    check("8 revealHandles has 7 entries", handles.length === 7);
     const pub = await op.sdk.decryption.decryptPublicValues([...handles]);
     clear = handles.map((h) => BigInt(pub.clearValues[h] as bigint));
-    check("8 got 10 cleartexts and a proof", clear.length === 10 && pub.decryptionProof.length > 2);
+    check("8 got 7 cleartexts and a proof", clear.length === 7 && pub.decryptionProof.length > 2);
     const cleartexts = pub.abiEncodedClearValues;
-    const decoded = decodeAbiParameters(Array.from({ length: 10 }, () => ({ type: "uint256" as const })), cleartexts);
-    const sameOrder = decoded.length === 10 && decoded.every((v, i) => v === clear[i]);
+    const decoded = decodeAbiParameters(Array.from({ length: 7 }, () => ({ type: "uint256" as const })), cleartexts);
+    const sameOrder = decoded.length === 7 && decoded.every((v, i) => v === clear[i]);
     // Never re-encode: the KMS signed these exact bytes, so checkSignatures would revert on any other encoding.
     check("8 abiEncodedClearValues order matches revealHandles order", sameOrder, sameOrder ? undefined : "SDK order differs from handle order");
     log.values.revealClear = clear;
@@ -341,49 +390,52 @@ async function main() {
   });
 
   // ---- 10. claims
+  const held = { A: { flex: 0n, locked: 0n }, B: { flex: 0n, locked: 0n } };
   const balBefore = { A: 0n, B: 0n };
   const reward = { A: 0n, B: 0n };
   const balAfter = { A: 0n, B: 0n };
   await step("10 claim A and B", async () => {
     if (!season) throw new Error("no season");
+    held.A = await parts(A);
+    held.B = await parts(B);
     balBefore.A = await cBal(A);
     balBefore.B = await cBal(B);
     await write(A, "10 claim A", "claim");
     await write(B, "10 claim B", "claim");
-    reward.A = await dec(A, await read<Hex>("rewardHandle", [addr.A]), season);
-    reward.B = await dec(B, await read<Hex>("rewardHandle", [addr.B]), season);
+    reward.A = await own(A, "rewardHandle");
+    reward.B = await own(B, "rewardHandle");
     balAfter.A = await cBal(A);
     balAfter.B = await cBal(B);
-    Object.assign(log.values, { balBefore, balAfter, reward });
+    Object.assign(log.values, { held, balBefore, balAfter, reward });
   });
 
   // ---- assertions
   await step("assertions", async () => {
-    if (clear.length !== 10) throw new Error("no reveal data");
-    const [w1, w2, w3, c1, c2, t1, t2, t3, total, funded] = clear as [
-      bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint,
-    ];
-    const w = [w1, w2, w3];
+    if (clear.length !== 7) throw new Error("no reveal data");
+    const [wF, wL, t1, t2, t3, total, funded] = clear as [bigint, bigint, bigint, bigint, bigint, bigint, bigint];
+    const w = [wF, wL] as const;
     const t = [t1, t2, t3];
-    const min = (a: bigint, b: bigint) => (a < b ? a : b);
-    const points = (acc: bigint, checkins: bigint, held: boolean) =>
-      w1 * min(acc, c1) + (acc >= MIN_ACC ? w2 * min(c2, checkins) + (held ? w3 : 0n) : 0n);
 
-    check("weights inside [base_i, base_i + 2^k_i)", w.every((x, i) => x >= BASE[i]! && x < BASE[i]! + (1n << BigInt(K[i]!))), `w=${w}`);
-    check("revealed caps/thresholds match setup (c1 clamped to maxC1)", c1 === min(CAPS[0], MAX_C1) && c2 === CAPS[1] && t.every((x, i) => x === THRESH[i]));
+    check("wF in [256, 768), wL in [384, 1408)", wF >= 256n && wF < 768n && wL >= 384n && wL < 1408n, `w=${w}`);
+    check("revealed thresholds match setup", t.every((x, i) => x === THRESH[i]));
     check("revealed funded == pool", funded === POOL);
     check("rewardsEnabled == true", (await read<boolean>("rewardsEnabled")) === true);
-    const onchainW = await Promise.all([0n, 1n, 2n].map((i) => read<bigint>("revealedWeights", [i])));
+    const onchainW = await Promise.all([0n, 1n].map((i) => read<bigint>("revealedWeights", [i])));
     check("revealedWeights() getters match decrypted weights", onchainW.every((x, i) => BigInt(x) === w[i]));
+    const onchainT = await Promise.all([0n, 1n, 2n].map((i) => read<bigint>("revealedThresholds", [i])));
+    check("revealedThresholds() getters match decrypted thresholds", onchainT.every((x, i) => BigInt(x) === t[i]));
 
-    if (tierA !== undefined && accAtRefresh !== undefined) {
-      const P = points(accAtRefresh, checkinsAtRefresh, heldAtRefresh);
+    for (const name of ["A", "B"] as const) {
+      const r = atRefresh[name];
+      if (!r) { check(`${name}'s tier == local recompute`, false, "tier or acc was not decrypted"); continue; }
+      const P = points(w, r.accF, r.accL, MAX_ACC);
       const expect = BigInt(t.filter((tj) => P >= tj).length);
-      check("A's tier == local recompute", tierA === expect, `P=${P} tier=${tierA} expected=${expect}`);
-    } else check("A's tier == local recompute", false, "tier or acc was not decrypted");
+      check(`${name}'s tier == local recompute`, r.tier === expect, `P=${P} tier=${r.tier} expected=${expect}`);
+    }
 
-    const pA = points(accFinal.A, BigInt(await read<bigint>("checkins", [addr.A])), await read<boolean>("held", [addr.A]));
-    const pB = points(accFinal.B, BigInt(await read<bigint>("checkins", [addr.B])), await read<boolean>("held", [addr.B]));
+    check("A's flexible acc is above maxAcc (cap exercised)", accFinal.A.accF > MAX_ACC, `accF=${accFinal.A.accF}`);
+    const pA = points(w, accFinal.A.accF, accFinal.A.accL, MAX_ACC);
+    const pB = points(w, accFinal.B.accF, accFinal.B.accL, MAX_ACC);
     check("total == P_A + P_B", total === pA + pB, `total=${total} sum=${pA + pB}`);
     const expA = (pA * POOL) / total;
     const expB = (pB * POOL) / total;
@@ -391,10 +443,15 @@ async function main() {
     check("reward A == floor(P_A*pool/total)", reward.A === expA, `${reward.A} vs ${expA}`);
     check("reward B == floor(P_B*pool/total)", reward.B === expB, `${reward.B} vs ${expB}`);
     check("rewardA + rewardB <= pool", reward.A + reward.B <= POOL, `${reward.A + reward.B} <= ${POOL}`);
-    check("A balance rose by reward + principal", balAfter.A - balBefore.A === reward.A + DEP_A,
-      `delta=${balAfter.A - balBefore.A} expected=${reward.A + DEP_A}`);
-    check("B balance rose by reward + principal", balAfter.B - balBefore.B === reward.B + DEP_B,
-      `delta=${balAfter.B - balBefore.B} expected=${reward.B + DEP_B}`);
+    check("A still held both parts at claim", held.A.flex === DEP_A - LOCK_A - WITHDRAW_A && held.A.locked === LOCK_A,
+      `flex=${held.A.flex} locked=${held.A.locked}`);
+    check("B still held its locked part only", held.B.flex === 0n && held.B.locked === LOCK_B + TOP_B,
+      `flex=${held.B.flex} locked=${held.B.locked}`);
+    for (const name of ["A", "B"] as const) {
+      const delta = balAfter[name] - balBefore[name];
+      const expect = reward[name] + held[name].flex + held[name].locked;
+      check(`${name} balance rose by reward + flexible + locked`, delta === expect, `delta=${delta} expected=${expect}`);
+    }
   });
 }
 

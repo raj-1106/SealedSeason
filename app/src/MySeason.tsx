@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { SEASON, decrypt, seasonAbi, send } from "./chain.ts";
 import { Btn, ConnectSheet, Field, PageHeader, ReadError, date, duration, fmt, myHandle, parseAmount } from "./ui.tsx";
-import { encryptAmount, type PageProps } from "./Join.tsx";
+import { encryptAmounts, type PageProps } from "./Join.tsx";
 
 const RESCUE_DELAY = 7n * 86400n;
 
 export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProps) {
   const { s } = w;
   const { busy, note, run, onRetry } = actions;
-  const [bal, setBal] = useState<bigint>();
+  const [bal, setBal] = useState<{ flex: bigint; locked: bigint }>();
   const [tier, setTier] = useState<bigint>();
   const [reward, setReward] = useState<bigint>();
   const [out, setOut] = useState("");
@@ -34,7 +34,7 @@ export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProp
   return (
     <section className="page">
       <PageHeader title="My season" who="A participant: check your tier, withdraw, claim.">
-        Only your own wallet can decrypt your balance, tier and reward.
+        Only your own wallet can decrypt your balances, tier and reward.
       </PageHeader>
 
       <div className="sheet">
@@ -59,12 +59,14 @@ export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProp
       {s && d?.isParticipant && (
         <>
           <div className="sheet">
-            <h2>Balance and tier</h2>
-            <p className="hint">Your tier updates when you refresh it, once per epoch. Each refresh is a public check-in ({String(d.checkins)} so far).</p>
+            <h2>Balances and tier</h2>
+            <p className="hint">Your tier updates when you refresh it, once per epoch. The refresh transaction is public; the tier is encrypted.</p>
             <div className="row">
-              <Btn busy={busy.balance} wait="Decrypting." onClick={run("balance", async () => {
-                setBal(await decrypt(s, await myHandle("balanceHandle", s.account, "no deposit yet"), SEASON!, onRetry));
-              })}>Decrypt balance</Btn>
+              <Btn busy={busy.balance} wait="Decrypting two values." onClick={run("balance", async () => {
+                const flex = await decrypt(s, await myHandle("flexHandle", s.account, "no deposit yet"), SEASON!, onRetry);
+                const locked = await decrypt(s, await myHandle("lockedHandle", s.account, "no deposit yet"), SEASON!, onRetry);
+                setBal({ flex, locked });
+              })}>Decrypt balances</Btn>
               <Btn kind="primary" disabled={!inWindow || refreshed} busy={busy.refresh} onClick={run("refresh", async () => {
                 await call("Tier refreshed", "refreshTier");
                 setTier(undefined);
@@ -76,20 +78,20 @@ export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProp
             {!inWindow && <p className="hint">Refreshing is possible only while the season is open.</p>}
             {refreshed && <p className="hint">Already refreshed this epoch.</p>}
             <div className="stat" role="status">
-              {bal !== undefined && <div><span>Season balance</span><b className="reveal">{fmt(bal)} cUSDC</b></div>}
+              {bal && <div><span>Flexible</span><b className="reveal">{fmt(bal.flex)} cUSDC</b></div>}
+              {bal && <div><span>Locked</span><b className="reveal">{fmt(bal.locked)} cUSDC</b></div>}
               {tier !== undefined && <div><span>Tier</span><b className="reveal">Tier {String(tier)} of 3</b></div>}
             </div>
           </div>
 
           <div className="sheet">
-            <h2>Withdraw</h2>
-            <p className="hint">The amount is encrypted; the withdrawal itself is public. Asking for more than your balance withdraws the whole balance. Any withdrawal permanently loses the held term of your points.</p>
-            {!inWindow && <div className="banner info">Withdrawals are possible only while the season is open. After the end, principal comes back with your claim.</div>}
-            {!d.held && <div className="banner info">You have withdrawn before, so the held term is already lost.</div>}
+            <h2>Withdraw flexible</h2>
+            <p className="hint">Only the flexible part can be withdrawn; the locked part stays until claim. The amount is encrypted; the withdrawal itself is public. Asking for more than your flexible balance withdraws the whole flexible part.</p>
+            {!inWindow && <div className="banner info">Withdrawals are possible only while the season is open. After the end, both parts come back with your claim.</div>}
             <div className="row">
               <Field label="Amount (cUSDC)" value={out} onChange={setOut} />
               <Btn kind="danger" disabled={!inWindow || !amount} busy={busy.withdraw} wait="Encrypting, then waiting for your wallet and the chain." onClick={run("withdraw", async () => {
-                const args = await encryptAmount(s, amount!);
+                const args = await encryptAmounts(s, amount!);
                 note("Withdraw confirmed", await send(s, { address: SEASON!, abi: seasonAbi, functionName: "withdraw", args }));
                 setBal(undefined);
                 await me.reload();
@@ -99,7 +101,7 @@ export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProp
 
           <div className="sheet">
             <h2>Claim</h2>
-            <p className="hint">Once, after the reveal. Pays your principal{season.revealed && !season.rewardsEnabled ? ". Rewards are disabled for this season" : " plus your reward"}.</p>
+            <p className="hint">Once, after the reveal. Pays back your flexible and locked parts{season.revealed && !season.rewardsEnabled ? ". Rewards are disabled for this season" : " plus your reward"}.</p>
             <div className="row">
               <Btn kind="primary" disabled={!revealed || d.claimed} busy={busy.claim} onClick={run("claim", async () => {
                 await call("Claim confirmed", "claim");
@@ -116,7 +118,7 @@ export function MySeason({ w, season, now, reloadSeason, me, actions }: PageProp
           {!revealed && !d.claimed && now >= rescueAt && (
             <div className="sheet">
               <h2>Emergency withdraw</h2>
-              <div className="banner warn">No reveal arrived in 7 days. This returns your principal only. Your reward is forfeited and you cannot claim later.</div>
+              <div className="banner warn">No reveal arrived in 7 days. This returns your flexible and locked parts, principal only. Your reward is forfeited and you cannot claim later.</div>
               <Btn kind="danger" busy={busy.rescue} onClick={run("rescue", () => call("Emergency withdraw confirmed", "emergencyWithdraw"))}>Emergency withdraw, forfeit reward</Btn>
             </div>
           )}

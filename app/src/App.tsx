@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { SEASON, connect, seasonFromLink, seasonInput, wallet, type Session } from "./chain.ts";
-import { Activity, ReadError, addrLink, date, fmt, short, useActions, useMe, useNow, useSeason, type Season, type Wallet } from "./ui.tsx";
+import { Activity, NOT_V2, ReadError, addrLink, date, fmt, short, useActions, useMe, useNow, useSeason, type Season, type Wallet } from "./ui.tsx";
 import { Join } from "./Join.tsx";
 import { MySeason } from "./MySeason.tsx";
 import { Reveal } from "./Reveal.tsx";
@@ -41,9 +41,19 @@ function SeasonView({ page, w }: { page: Page; w: Wallet }) {
         {data && <> · operator {addrLink(data.operator)} · pool {fmt(data.pool)} cUSDC · {date(data.start)} to {date(data.end)} · up to {String(data.maxParticipants)} participants</>}
       </p>
       {seasonFromLink && data && <div className="banner warn">This season address came from the link you opened. Approving it as operator lets that contract take ALL cUSDC in your wallet, now or received later, until {date(data.end)}, which that contract chose. Continue only if you trust it.</div>}
-      <ReadError error={error} />
+      {error === NOT_V2 ? <div className="banner bad" role="alert">{error}</div> : <ReadError error={error} />}
       {data ? <Content page={page} w={w} season={data} reload={reload} /> : !error && <p className="empty" role="status">Reading the season…</p>}
     </>
+  );
+}
+
+function NoSeason() {
+  return (
+    <section>
+      <h1>No season configured</h1>
+      <p className="lede">This app shows one season at a time, and it has not been given a season contract address.</p>
+      <div className="banner info">Add <span className="mono">?season=0x...</span> (the season contract address) to this page's link, or set <span className="mono">VITE_SEASON</span> when you build or run the app.</div>
+    </section>
   );
 }
 
@@ -96,6 +106,7 @@ export function App() {
       <main id="main" tabIndex={-1}>
         {SEASON
           ? <SeasonView page={page} w={w} />
+          : seasonInput === undefined ? <NoSeason />
           : <div className="banner bad" role="alert">"{seasonInput}" is not a valid contract address. Fix the ?season= parameter or the VITE_SEASON setting.</div>}
       </main>
     </div>
