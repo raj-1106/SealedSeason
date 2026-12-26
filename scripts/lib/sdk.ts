@@ -1,4 +1,4 @@
-import { createPublicClient, createWalletClient, http, type Hex } from "viem";
+import { createPublicClient, createWalletClient, http, zeroHash, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet as viemBsc0 } from "viem/chains";
 import { ZamaSDK, bscTestnet } from "@zama-fhe/sdk";
@@ -32,4 +32,20 @@ export function makeSdk(privateKey: Hex, rpcUrl = need("BSC_TESTNET_RPC_URL")) {
     relayers: { [chain.id]: node() },
   });
   return { sdk: new ZamaSDK(config), account, publicClient, walletClient };
+}
+
+/** Public decrypt with retries: right after a transaction the relayer can lag, and a lagging RPC can return a zero or
+ *  old handle, so the handles are read again on every try. The KMS result is returned unchanged. */
+export async function publicDecrypt(sdk: ZamaSDK, readHandles: () => Promise<readonly Hex[]>) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const handles = await readHandles();
+      if (handles.includes(zeroHash)) throw new Error("zero handle read from the contract");
+      return { handles, pub: await sdk.decryption.decryptPublicValues([...handles]) };
+    } catch (e) {
+      if (attempt === 6) throw e;
+      console.log(`public decrypt failed, retry ${attempt}`);
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
 }

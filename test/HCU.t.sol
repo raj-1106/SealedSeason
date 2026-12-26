@@ -46,10 +46,9 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
     }
 
     function test_hcuPerFunction() public {
-        SetupArgs memory a = _args(season, T_1, T_2, T_3);
         resetHCU();
         vm.prank(op.addr);
-        season.setup(a.thr, a.proof);
+        season.setup();
         _log("setup", lastHCU());
 
         token.mint(op.addr, POOL);
@@ -57,6 +56,11 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
         vm.prank(op.addr);
         season.fundPool();
         _log("fundPool", lastHCU());
+
+        (bytes memory fClear, bytes memory fProof) = _fundingProof(season);
+        resetHCU();
+        season.confirmFunding(fClear, fProof);
+        _log("confirmFunding", lastHCU());
 
         vm.warp(S);
         _measureDeposit("deposit (first)");
@@ -66,12 +70,6 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
         _measureWithdraw("withdraw (same second)");
         vm.warp(S + 2 hours);
         _measureWithdraw("withdraw (accrual pending)");
-
-        vm.warp(S + 3 hours);
-        resetHCU();
-        vm.prank(alice.addr);
-        season.refreshTier();
-        _log("refreshTier (accrual pending)", lastHCU());
 
         vm.warp(E);
         address[] memory one = new address[](1);
@@ -101,7 +99,7 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
         token.setOperator(address(season), UNTIL);
     }
 
-    /// @dev Worst state: both parts nonzero, a tier already set, and accrual still pending at finalize.
+    /// @dev Worst state: both parts nonzero and accrual still pending at finalize.
     function _worstSeason(uint256 n) internal returns (address[] memory us) {
         _ready(season);
         vm.warp(S);
@@ -111,10 +109,6 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
             accs[i] = _user(string.concat("batch", vm.toString(i)));
             _dep(season, accs[i], 100e6, 40e6);
             us[i] = accs[i].addr;
-        }
-        vm.warp(S + 12 hours);
-        for (uint256 i; i < n; ++i) {
-            _refresh(season, accs[i]);
         }
         vm.warp(E);
     }
@@ -132,7 +126,7 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
         season.finalize(us);
     }
 
-    /// @dev The cost does not depend on what a user holds: zero parts, one part or both, refreshed or not, first
+    /// @dev The cost does not depend on what a user holds: zero parts, one part or both, topped up or not, first
     /// batch or a later one. So there is no cheap or expensive state to plan batches around.
     function test_hcuFinalizeCostIsIndependentOfUserState() public {
         _ready(season);
@@ -143,9 +137,9 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
         _dep(season, accs[2], 100e6, 100e6);
         _dep(season, accs[3], 100e6, 40e6);
         vm.warp(S + 12 hours);
-        _refresh(season, accs[3]);
+        _dep(season, accs[3], 0, 0);
         vm.warp(E);
-        string[4] memory names = ["zero/zero, first batch", "flexible only", "locked only", "both, refreshed"];
+        string[4] memory names = ["zero/zero, first batch", "flexible only", "locked only", "both, touched"];
         uint256 first;
         uint256 depth;
         for (uint256 i; i < 4; ++i) {
@@ -170,11 +164,12 @@ contract SealedSeasonHCUTest is SealedSeasonHarness {
     }
 
     function test_hcuClaimRewardsDisabled() public {
-        _setup(season); // never funded in full: the token moves 0 and rewards are off
-        vm.prank(op.addr);
-        season.fundPool();
+        _ready(season);
         vm.warp(S);
-        _dep(season, alice, 100e6, 40e6);
+        _dep(season, alice, 100e6, 0);
+        (externalEuint64 h, bytes memory p) = encryptUint64(100e6, address(season), alice.addr);
+        vm.prank(alice.addr);
+        season.withdraw(h, p); // same second: nothing accrued, so total is 0 and rewards are off
         _reveal(season);
         assertFalse(season.rewardsEnabled());
         resetHCU();

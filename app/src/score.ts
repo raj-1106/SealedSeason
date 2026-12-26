@@ -1,4 +1,4 @@
-// The v2 scoring rule, kept free of browser code so it can be checked on its own.
+// The scoring rule, kept free of browser code so it can be checked on its own.
 
 /** Public ranges of the two sealed weights: [low, high). */
 export const WEIGHT_RANGES = [[256n, 768n], [384n, 1408n]] as const;

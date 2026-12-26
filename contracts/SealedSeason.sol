@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity ^0.8.27;
 
-import {FHE, ebool, euint8, euint64, euint128, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, euint64, euint128, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984.sol";
 
 /// @notice Confidential incentive vault over an ERC-7984 token. Users deposit encrypted amounts and split each deposit
 /// into a flexible part (withdrawable during the season) and a locked part (held until claim). Rewards from a
 /// pre-funded pool are split by points P = wF * (min(accF, maxAcc) >> 10) + wL * (min(accL, maxAcc) >> 10), where the
-/// weights w and tier thresholds t stay encrypted until the season is over. The operator never gets ACL on the
-/// weights, which are drawn on-chain in public ranges: wF in [256,768), wL in [384,1408). Unaudited.
+/// weights w stay encrypted until the season is over. The operator never gets ACL on the weights, which are drawn
+/// on-chain in public ranges: wF in [256,768), wL in [384,1408). Deposits open only once the KMS has proved that the
+/// whole pool arrived. Unaudited.
 /// @dev Units: `accF`, `accL` and `maxAcc` are token base units x seconds, accrued exactly on every touch
 /// (acc += part * dt). The coarse unit of 1024 seconds is applied only at scoring, with a shift: accruing in coarse
 /// units would either drop the remainder on each touch or, if it were carried up, give a full unit of credit for a
@@ -24,9 +25,7 @@ contract SealedSeason is ZamaBscConfig {
     address public immutable operator;
     uint64 public immutable start;
     uint64 public immutable end;
-    uint64 public immutable epochLen;
     uint64 public immutable pool;
-    uint64 public immutable numEpochs;
     uint64 public immutable maxAcc;
     uint32 public immutable maxParticipants;
     uint64 public constant WF_BASE = 256;
@@ -38,6 +37,7 @@ contract SealedSeason is ZamaBscConfig {
 
     bool public setupDone;
     bool public poolFunded;
+    bool public fundingConfirmed;
     bool public revealRequested;
     bool public revealed;
     bool public rewardsEnabled;
@@ -49,32 +49,28 @@ contract SealedSeason is ZamaBscConfig {
     mapping(address => bool) public isParticipant;
     mapping(address => bool) public finalized;
     mapping(address => bool) public claimed;
-    mapping(address => uint64) public lastRefreshEpoch; // epoch + 1, 0 = never
 
     mapping(address => uint64) private _last;
     mapping(address => euint64) private _flex;
     mapping(address => euint64) private _locked;
     mapping(address => euint64) private _accF;
     mapping(address => euint64) private _accL;
-    mapping(address => euint8) private _tier;
     mapping(address => euint64) private _points;
     mapping(address => euint64) private _reward;
 
     euint64[2] private _w;
-    euint64[3] private _t;
     euint64 private _total;
     euint64 private _funded;
 
     uint64[2] public revealedWeights;
-    uint64[3] public revealedThresholds;
     uint64 public totalClear;
-    uint64 public fundedClear;
 
     event Setup();
     event PoolFunded();
+    event FundingConfirmed();
+    event FundingRejected(uint64 amount);
     event Deposited(address indexed user);
     event Withdrawn(address indexed user);
-    event TierRefreshed(address indexed user, uint64 epoch);
     event Finalized(address indexed user);
     event RevealRequested();
     event Revealed(uint64[2] weights, uint64 total);
@@ -87,11 +83,12 @@ contract SealedSeason is ZamaBscConfig {
     error AlreadySetup();
     error NotSetup();
     error AlreadyFunded();
+    error NotFunded();
+    error AlreadyConfirmed();
     error NotReady();
     error OutsideWindow();
     error NotEnded();
     error NotParticipant();
-    error AlreadyRefreshed();
     error NotAllFinalized();
     error AlreadyRequested();
     error NotRequested();
@@ -127,13 +124,11 @@ contract SealedSeason is ZamaBscConfig {
         address token_,
         uint64 start_,
         uint64 end_,
-        uint64 epochLen_,
         uint64 pool_,
         uint64 maxAcc_,
         uint32 maxParticipants_
     ) {
-        if (token_ == address(0) || start_ >= end_ || epochLen_ == 0 || (end_ - start_) % epochLen_ != 0 || pool_ == 0
-            || maxAcc_ >> ACC_SHIFT == 0) {
+        if (token_ == address(0) || start_ >= end_ || pool_ == 0 || maxAcc_ >> ACC_SHIFT == 0) {
             revert BadConfig();
         }
         // largest wF plus largest wL, times the largest scored term: the most points one user can hold
@@ -143,17 +138,15 @@ contract SealedSeason is ZamaBscConfig {
         operator = msg.sender;
         start = start_;
         end = end_;
-        epochLen = epochLen_;
         pool = pool_;
-        numEpochs = (end_ - start_) / epochLen_;
         maxAcc = maxAcc_;
         maxParticipants = maxParticipants_;
     }
 
     // ---- operator ----
 
-    /// @notice Store the encrypted tier thresholds (in points) and draw the weights. Once, before the season starts.
-    function setup(externalEuint64[3] calldata thresholds, bytes calldata proof) external onlyOperator beforeStart {
+    /// @notice Draw the weights. Once, before the season starts.
+    function setup() external onlyOperator beforeStart {
         if (setupDone) revert AlreadySetup();
         setupDone = true;
 
@@ -161,11 +154,6 @@ contract SealedSeason is ZamaBscConfig {
         for (uint256 i; i < 2; ++i) {
             FHE.allowThis(w[i]);
             _w[i] = w[i];
-        }
-        for (uint256 i; i < 3; ++i) {
-            euint64 t = FHE.fromExternal(thresholds[i], proof);
-            FHE.allowThis(t);
-            _t[i] = t;
         }
         euint64 total = FHE.asEuint64(0);
         FHE.allowThis(total);
@@ -179,8 +167,8 @@ contract SealedSeason is ZamaBscConfig {
         w[1] = FHE.add(FHE.randEuint64(WL_RANGE), WL_BASE);
     }
 
-    /// @notice Pull `pool` from the operator. The operator must have called token.setOperator(this, until). If the
-    /// operator is short the token moves 0, `funded` decrypts to 0 and rewards are disabled at reveal.
+    /// @notice Pull `pool` from the operator and make the amount received publicly decryptable, for confirmFunding.
+    /// The operator must have called token.setOperator(this, until).
     function fundPool() external onlyOperator beforeStart {
         if (!setupDone) revert NotSetup();
         if (poolFunded) revert AlreadyFunded();
@@ -191,13 +179,42 @@ contract SealedSeason is ZamaBscConfig {
         euint64 f = token.confidentialTransferFrom(operator, address(this), amt);
         FHE.allowThis(f);
         _funded = f;
+        FHE.makePubliclyDecryptable(f);
         emit PoolFunded();
     }
 
-    /// @notice Return the pool to the operator once it can never be paid out: the reveal disabled rewards, or no reveal
-    /// was submitted before end + RESCUE_DELAY. Moves only what fundPool pulled, so principal is never touched. Once.
+    /// @notice Publish the KMS-signed cleartext of `fundedHandle()`. Anyone may call, before `end`. The full pool opens
+    /// deposits. Anything else means the operator was short: the funding is rejected and fundPool can be called again
+    /// before `start`. From `end` on, an unconfirmed season stays unconfirmed.
+    /// @dev Assumes a plain ERC-7984 token, which moves all or nothing, so a rejected funding moved 0.
+    /// Replay: a proof is bound to one handle. A new attempt gets a new handle, even in the same block, because the
+    /// token derives the amount moved from the operator's balance handle, which every transfer replaces. So a rejected
+    /// proof cannot act on a later attempt. Equal handles would also mean the same computation and the same value.
+    function confirmFunding(bytes calldata cleartexts, bytes calldata proof) external {
+        if (!poolFunded) revert NotFunded();
+        if (fundingConfirmed) revert AlreadyConfirmed();
+        if (block.timestamp >= end) revert OutsideWindow();
+        bytes32[] memory hs = new bytes32[](1);
+        hs[0] = euint64.unwrap(_funded);
+        FHE.checkSignatures(hs, cleartexts, proof);
+
+        uint64 amount = abi.decode(cleartexts, (uint64));
+        if (amount == pool) {
+            fundingConfirmed = true;
+            emit FundingConfirmed();
+        } else {
+            poolFunded = false;
+            emit FundingRejected(amount);
+        }
+    }
+
+    /// @notice Return the pool to the operator once it can never be paid out: the reveal disabled rewards, no reveal
+    /// was submitted before end + RESCUE_DELAY, or the funding was still unconfirmed at `end` (no deposit was ever
+    /// possible). Moves only what fundPool pulled, so principal is never touched. Once.
     function recoverPool() external onlyOperator {
-        bool dead = revealed ? !rewardsEnabled : block.timestamp >= uint256(end) + RESCUE_DELAY;
+        bool dead = revealed
+            ? !rewardsEnabled
+            : block.timestamp >= uint256(end) + (fundingConfirmed ? RESCUE_DELAY : 0);
         if (!poolFunded || poolRecovered || !dead) revert PoolNotRecoverable();
         poolRecovered = true;
 
@@ -212,7 +229,7 @@ contract SealedSeason is ZamaBscConfig {
     /// both inputs, in that order. The locked part is min(lockedRequest, amount received), the rest is flexible.
     /// The caller must have called token.setOperator(this, until).
     function deposit(externalEuint64 amount, externalEuint64 lockedRequest, bytes calldata proof) external inWindow {
-        if (!setupDone || !poolFunded) revert NotReady();
+        if (!setupDone || !fundingConfirmed) revert NotReady();
         euint64 x = FHE.fromExternal(amount, proof);
         euint64 want = FHE.fromExternal(lockedRequest, proof);
 
@@ -251,23 +268,6 @@ contract SealedSeason is ZamaBscConfig {
         emit Withdrawn(msg.sender);
     }
 
-    /// @notice Public check-in, once per epoch. Updates the user's encrypted tier.
-    function refreshTier() external inWindow onlyParticipant {
-        uint64 e = epoch();
-        if (lastRefreshEpoch[msg.sender] == e + 1) revert AlreadyRefreshed();
-        lastRefreshEpoch[msg.sender] = e + 1;
-        _accrue(msg.sender);
-
-        euint64 p = _score(msg.sender);
-        euint8 tier = FHE.asEuint8(FHE.ge(p, _t[0]));
-        tier = FHE.add(tier, FHE.asEuint8(FHE.ge(p, _t[1])));
-        tier = FHE.add(tier, FHE.asEuint8(FHE.ge(p, _t[2])));
-        FHE.allowThis(tier);
-        FHE.allow(tier, msg.sender);
-        _tier[msg.sender] = tier;
-        emit TierRefreshed(msg.sender, e);
-    }
-
     /// @notice After the season, compute final points for `users`. Anyone may call. Skips non-participants and
     /// users already finalized, so finalizedCount cannot exceed the participant count.
     function finalize(address[] calldata users) external {
@@ -289,12 +289,11 @@ contract SealedSeason is ZamaBscConfig {
         _total = total;
     }
 
-    /// @notice Once, after every participant is finalized. Makes the sealed parameters, the total and the funded
-    /// amount publicly decryptable.
+    /// @notice Once, after every participant is finalized. Makes the weights and the total publicly decryptable.
     function requestReveal() external {
         if (block.timestamp < end) revert NotEnded();
         if (block.timestamp >= uint256(end) + RESCUE_DELAY) revert RevealClosed();
-        if (!poolFunded || finalizedCount != participants.length) revert NotAllFinalized();
+        if (!fundingConfirmed || finalizedCount != participants.length) revert NotAllFinalized();
         if (revealRequested) revert AlreadyRequested();
         revealRequested = true;
         bytes32[] memory hs = revealHandles();
@@ -304,17 +303,13 @@ contract SealedSeason is ZamaBscConfig {
         emit RevealRequested();
     }
 
-    /// @notice Handles in reveal order: wF,wL,t1,t2,t3,total,funded.
+    /// @notice Handles in reveal order: wF,wL,total.
     function revealHandles() public view returns (bytes32[] memory hs) {
-        hs = new bytes32[](7);
+        hs = new bytes32[](3);
         for (uint256 i; i < 2; ++i) {
             hs[i] = euint64.unwrap(_w[i]);
         }
-        for (uint256 i; i < 3; ++i) {
-            hs[2 + i] = euint64.unwrap(_t[i]);
-        }
-        hs[5] = euint64.unwrap(_total);
-        hs[6] = euint64.unwrap(_funded);
+        hs[2] = euint64.unwrap(_total);
     }
 
     /// @notice Publish the KMS-signed cleartexts of `revealHandles()`. Once, and only before end + RESCUE_DELAY, so a
@@ -326,17 +321,13 @@ contract SealedSeason is ZamaBscConfig {
         FHE.checkSignatures(revealHandles(), cleartexts, proof);
         revealed = true;
 
-        uint64[7] memory v = abi.decode(cleartexts, (uint64[7]));
+        uint64[3] memory v = abi.decode(cleartexts, (uint64[3]));
         for (uint256 i; i < 2; ++i) {
             revealedWeights[i] = v[i];
         }
-        for (uint256 i; i < 3; ++i) {
-            revealedThresholds[i] = v[2 + i];
-        }
-        totalClear = v[5];
-        fundedClear = v[6];
+        totalClear = v[2];
 
-        rewardsEnabled = fundedClear == pool && totalClear > 0;
+        rewardsEnabled = totalClear > 0;
         emit Revealed(revealedWeights, totalClear);
     }
 
@@ -379,11 +370,6 @@ contract SealedSeason is ZamaBscConfig {
 
     // ---- views ----
 
-    function epoch() public view returns (uint64) {
-        if (block.timestamp < start || block.timestamp >= end) revert OutsideWindow();
-        return (uint64(block.timestamp) - start) / epochLen;
-    }
-
     function participantCount() external view returns (uint256) {
         return participants.length;
     }
@@ -402,10 +388,6 @@ contract SealedSeason is ZamaBscConfig {
 
     function accLHandle(address u) external view returns (euint64) {
         return _accL[u];
-    }
-
-    function tierHandle(address u) external view returns (euint8) {
-        return _tier[u];
     }
 
     function pointsHandle(address u) external view returns (euint64) {

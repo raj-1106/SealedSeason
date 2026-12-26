@@ -1,4 +1,8 @@
-# Design v2: flexible or locked (built, one testnet run)
+# Design v2: flexible or locked (built; two end-to-end testnet runs and a browser season)
+
+**Changed since (v2.1):** tiers, their thresholds and `refreshTier` are removed, and deposits
+open only after the pool funding is confirmed with a KMS public decryption. The text below describes v2 as built and is
+kept as history.
 
 This is the design record. Where it differs from [SPEC.md](SPEC.md), the spec is right. The open items were settled in
 the build as noted under [What the build settled](#what-the-build-settled).
@@ -58,6 +62,6 @@ user who does not know them the choice is a blind bet, and it is harder to call 
 - **`finalize` batch:** 6 users (2,938,000 HCU each); 7 exceed the limit. See [HCU.md](HCU.md).
 - **Real-scale test:** passes; the two weight pairs move the payouts by 33.04% and 36.19%
   (`test_realScale_weightsChangePayoutByMoreThanFivePercent`).
-- **Probing:** costed in [CONFIDENTIALITY.md](CONFIDENTIALITY.md#tier-probing). A funded multi-wallet prober can learn
-  much more than "a little".
-- **Still open:** public season, update the hosted app.
+- **Probing:** a funded multi-wallet prober could learn much more than "a little" from tiers. This is why v2.1
+  removes them ([CONFIDENTIALITY.md](CONFIDENTIALITY.md#during-the-season)).
+- **Still open:** public season.

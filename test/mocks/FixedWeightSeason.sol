@@ -12,12 +12,11 @@ contract FixedWeightSeason is SealedSeason {
         address token_,
         uint64 start_,
         uint64 end_,
-        uint64 epochLen_,
         uint64 pool_,
         uint64[2] memory fixed_,
         uint64 maxAcc_,
         uint32 maxParticipants_
-    ) SealedSeason(token_, start_, end_, epochLen_, pool_, maxAcc_, maxParticipants_) {
+    ) SealedSeason(token_, start_, end_, pool_, maxAcc_, maxParticipants_) {
         _fixed = fixed_;
     }
 

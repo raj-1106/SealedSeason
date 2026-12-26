@@ -1,23 +1,35 @@
 import { useState } from "react";
 import { zeroHash, type Address } from "viem";
-import { SEASON, decrypt, isRefusal, publicClient, revealLink, seasonAbi, strangerSession, type Session } from "./chain.ts";
-import { Btn, ConnectSheet, PageHeader, ReadError, addrLink, fmt, myHandle } from "./ui.tsx";
+import { SEASON, decrypt, isRefusal, publicClient, revealLink, seasonAbi, seasonFromLink, send, strangerSession, type Session } from "./chain.ts";
+import { Btn, ConnectSheet, PageHeader, ReadError, addrLink, date, fmt, myHandle } from "./ui.tsx";
 import type { PageProps } from "./Join.tsx";
 import { WEIGHT_RANGES, points, units } from "./score.ts";
+import { RESCUE_DELAY, settle, txLeft } from "./settle.ts";
 
 const WEIGHTS = ["wF (flexible)", "wL (locked)"];
 
 type Attempt = { who: Address; what: string; kind: "refused" | "inconclusive" | "leak"; text: string };
 type Check = { accF: bigint; accL: bigint; reward: bigint; points: bigint; expected: bigint };
 
-export function Reveal({ w, season, me, actions }: PageProps) {
+export function Reveal({ w, season, now, reloadSeason, me, actions }: PageProps) {
   const { s } = w;
-  const { busy, run, onRetry } = actions;
+  const { busy, note, run, onRetry } = actions;
   const [check, setCheck] = useState<Check>();
   const [stranger, setStranger] = useState<Attempt>();
   const [own, setOwn] = useState<Attempt>();
   const r = season.result;
   const d = me.data;
+  const closesAt = season.end + RESCUE_DELAY;
+  const closed = now >= closesAt;
+  const left = txLeft(Number(season.participantCount - season.finalizedCount), season.revealRequested);
+
+  const settleSeason = () => settle({
+    read: (functionName, args) => publicClient.readContract({ address: SEASON!, abi: seasonAbi, functionName, args } as never),
+    send: (functionName, args) => send(s!, { address: SEASON!, abi: seasonAbi, functionName, args }),
+    chainTime: async () => (await publicClient.getBlock()).timestamp,
+    publicDecrypt: (handles) => s!.sdk.decryption.decryptPublicValues(handles),
+    note: (text, tx) => { note(text, tx); void reloadSeason(); },
+  });
 
   const attempt = async (who: Session, user: Address, fn: "pointsHandle" | "flexHandle", what: string): Promise<Attempt> => {
     const handle = await publicClient.readContract({ address: SEASON!, abi: seasonAbi, functionName: fn, args: [user] });
@@ -45,14 +57,13 @@ export function Reveal({ w, season, me, actions }: PageProps) {
 
   return (
     <section className="page">
-      <PageHeader title="Reveal and audit" who="Anyone. No wallet is needed to read the public numbers.">
-        The two weights and the tier thresholds are stored encrypted during the season. The operator set the thresholds, so knows them from the start, but was never given access to the weights. Thresholds affect tiers only, not rewards.
+      <PageHeader title="Reveal and audit">
+        Reward weights stay sealed until the reveal, even from the operator.
       </PageHeader>
 
       {!r ? (
         <div className="sheet">
           <h2>Before the reveal</h2>
-          <p className="hint">Each weight was drawn on chain inside a public range.</p>
           <p className="mono">P = wF*(min(accF,maxAcc) &gt;&gt; 10) + wL*(min(accL,maxAcc) &gt;&gt; 10); reward = floor(P * pool / total)</p>
           <div className="scroll">
             <table className="ledger">
@@ -65,13 +76,14 @@ export function Reveal({ w, season, me, actions }: PageProps) {
           <div className="stat">
             <div><span>Finalized</span><b>{String(season.finalizedCount)} of {String(season.participantCount)} participants</b></div>
             <div><span>Reveal requested</span><b>{season.revealRequested ? "yes" : "no"}</b></div>
+            <div><span>Pool funding</span><b>{season.fundingConfirmed ? (seasonFromLink ? "reported by contract" : "verified on chain") : "not verified"}</b></div>
             <div><span>maxAcc (balance x seconds, per part)</span><b>{String(season.maxAcc)}</b></div>
           </div>
         </div>
       ) : (
         <div className="sheet">
           <h2>Revealed</h2>
-          <p className="hint">The contract accepted these values with a proof from Zama's key management service. See <a href={revealLink.href} target="_blank" rel="noreferrer">{revealLink.label}</a>.</p>
+          <p className="hint">Verified with Zama KMS signatures. See <a href={revealLink.href} target="_blank" rel="noreferrer">{revealLink.label}</a>.</p>
           <div className="scroll">
             <table className="ledger">
               <thead><tr><th scope="col">Weight</th><th scope="col">Value</th><th scope="col">Public range</th><th scope="col">Check</th></tr></thead>
@@ -90,11 +102,9 @@ export function Reveal({ w, season, me, actions }: PageProps) {
           </div>
           <div className="stat">
             <div><span>maxAcc (balance x seconds, per part)</span><b>{String(season.maxAcc)}</b></div>
-            <div><span>Tier thresholds</span><b>{r.thresholds.map(String).join(" / ")}</b></div>
             <div><span>Total points</span><b>{String(r.total)}</b></div>
             <div><span>Pool</span><b>{fmt(season.pool)} cUSDC</b></div>
-            <div><span>Funded</span><b>{fmt(r.funded)} cUSDC</b></div>
-            <div><span>Funded equals pool</span><b><span className={`stamp ${r.funded === season.pool ? "" : "refused"}`}>{r.funded === season.pool ? "pass" : "fail"}</span></b></div>
+            <div><span>Pool funding</span><b>{seasonFromLink ? "reported by contract" : "verified on chain"}</b></div>
             <div><span>Rewards enabled</span><b>{season.rewardsEnabled ? "yes" : "no"}</b></div>
             <div><span>Participants</span><b>{String(season.participantCount)}</b></div>
           </div>
@@ -103,11 +113,26 @@ export function Reveal({ w, season, me, actions }: PageProps) {
 
       <ConnectSheet w={w}><ReadError error={me.error} /></ConnectSheet>
 
+      {!r && now >= season.end && (
+        <div className="sheet">
+          <h2>Settle this season</h2>
+          {!season.fundingConfirmed ? <div className="banner info">Funding was never confirmed: nothing to settle.</div> : (
+            <>
+              {closed
+                ? <div className="banner warn">Reveal closed {date(closesAt)}. Participants use the emergency withdraw (principal only). The operator gets the pool back.</div>
+                : <p className="hint">Any wallet, by {date(closesAt)}. Transactions left: {left}; your wallet asks for each. If it stops, press again.</p>}
+              <Btn kind="primary" disabled={!s || closed} busy={busy.settle} wait="Follow the activity log." onClick={run("settle", settleSeason)}>Settle this season</Btn>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="sheet">
         <h2>Verify my reward</h2>
-        <p className="hint">For a participant who has claimed. Decrypts your own flexible and locked balance-time and your reward, then recomputes the reward in your browser from the revealed values.</p>
+        <p className="hint">After claiming, recompute your reward in this browser.</p>
         <Btn kind="primary" disabled={!s || !r || !d?.claimed} busy={busy.verify} wait="Decrypting three values." onClick={run("verify", verify)}>Verify my reward</Btn>
-        {!r ? <p className="hint">Available after the reveal.</p> : s && d && !d.claimed && <p className="hint">{d.isParticipant ? "Claim on the My Season page first." : "This wallet is not a participant."}</p>}
+        {!r ? <p className="hint">{now >= season.end && !season.fundingConfirmed ? "No deposits were taken: there is no reward to verify."
+          : closed ? "The reveal window closed: there is no reward to verify." : "Available after the reveal."}</p> : s && d && !d.claimed && <p className="hint">{d.isParticipant ? "Claim on the My Season page first." : "This wallet is not a participant."}</p>}
         {check && r && (
           <div role="status">
             <p className="mono">
@@ -124,7 +149,7 @@ export function Reveal({ w, season, me, actions }: PageProps) {
 
       <div className="sheet">
         <h2>Refused decrypts</h2>
-        <p className="hint">The contract gives nobody decrypt access to exact points. Try it. That does not keep them unknown: after the reveal a participant can compute their own points, and the total minus those is what all the others hold together. With 2 participants that is the other's exact points. Privacy after the reveal depends on having enough independent participants.</p>
+        <p className="hint">Nobody can decrypt exact points. But with 2 participants, total minus yours is the other's.</p>
         <div className="row">
           <Btn disabled={season.participantCount === 0n} busy={busy.stranger} wait="Checking access." onClick={run("stranger", async () => {
             setStranger(undefined);

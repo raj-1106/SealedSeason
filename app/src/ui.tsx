@@ -33,12 +33,11 @@ export function Btn(p: { onClick: () => void; busy?: boolean; disabled?: boolean
   );
 }
 
-export function PageHeader({ title, who, children }: { title: string; who: string; children: ReactNode }) {
+export function PageHeader({ title, children }: { title: string; children: ReactNode }) {
   return (
     <header className="page-head">
       <h1>{title}</h1>
       <p className="lede">{children}</p>
-      <p className="who"><span className="who-label">Who uses this page</span> {who}</p>
     </header>
   );
 }
@@ -113,7 +112,7 @@ function usePoll<T>(load: () => Promise<T>) {
   return { data, error, reload };
 }
 
-export const NOT_V2 = "This address is not a Sealed Season v2 contract: it does not answer maxAcc(). It may be a season of the earlier version or another contract. Check the address.";
+export const UNSUPPORTED = "This app does not support earlier seasons or other contracts: this address does not answer fundingConfirmed(). Check the address.";
 
 /** The chain answered, and the answer was a revert or nothing. A network or RPC failure is neither. */
 const noSuchFunction = (e: unknown) =>
@@ -125,25 +124,24 @@ async function loadSeason() {
   const get = (functionName: Fn, args?: unknown[]) => publicClient.readContract({ ...c, functionName, args } as never) as Promise<unknown>;
   const num = async (f: Fn, i?: number) => BigInt((await get(f, i === undefined ? undefined : [BigInt(i)])) as bigint | number);
   const bool = async (f: Fn) => (await get(f)) as boolean;
-  const list = (f: Fn, n: number) => Promise.all(Array.from({ length: n }, (_, i) => num(f, i)));
-  // Asked first and alone: only a v2 season has it.
-  const maxAcc = await num("maxAcc").catch((e) => { throw noSuchFunction(e) ? new Error(NOT_V2) : e; });
-  const [token, operator, start, end, epochLen, numEpochs, pool, maxParticipants] = await Promise.all([
-    get("token") as Promise<Address>, get("operator") as Promise<Address>, num("start"), num("end"), num("epochLen"), num("numEpochs"),
-    num("pool"), num("maxParticipants"),
+  // Asked first and alone: earlier seasons do not have it.
+  const fundingConfirmed = await bool("fundingConfirmed").catch((e) => { throw noSuchFunction(e) ? new Error(UNSUPPORTED) : e; });
+  const [token, operator, start, end, pool, maxAcc, maxParticipants] = await Promise.all([
+    get("token") as Promise<Address>, get("operator") as Promise<Address>, num("start"), num("end"),
+    num("pool"), num("maxAcc"), num("maxParticipants"),
   ]);
   if (token.toLowerCase() !== CUSDC.toLowerCase()) throw new Error("This season uses another token. The app supports only the cUSDC mock.");
-  const [setupDone, poolFunded, revealRequested, revealed, rewardsEnabled, participantCount, finalizedCount, block] = await Promise.all([
-    bool("setupDone"), bool("poolFunded"), bool("revealRequested"), bool("revealed"), bool("rewardsEnabled"),
+  const [revealRequested, revealed, rewardsEnabled, participantCount, finalizedCount, block] = await Promise.all([
+    bool("revealRequested"), bool("revealed"), bool("rewardsEnabled"),
     num("participantCount"), num("finalizedCount"), publicClient.getBlock(),
   ]);
   const result = revealed
-    ? await Promise.all([list("revealedWeights", 2), list("revealedThresholds", 3), num("totalClear"), num("fundedClear")])
-      .then(([weights, thresholds, total, funded]) => ({ weights, thresholds, total, funded }))
+    ? await Promise.all([num("revealedWeights", 0), num("revealedWeights", 1), num("totalClear")])
+      .then(([wF, wL, total]) => ({ weights: [wF, wL] as const, total }))
     : undefined;
   return {
-    operator, start, end, epochLen, numEpochs, pool, maxAcc, maxParticipants,
-    setupDone, poolFunded, revealRequested, revealed, rewardsEnabled, participantCount, finalizedCount, result,
+    operator, start, end, pool, maxAcc, maxParticipants,
+    fundingConfirmed, revealRequested, revealed, rewardsEnabled, participantCount, finalizedCount, result,
     /** chain time minus this computer's clock, in seconds */
     skew: block.timestamp - BigInt(Math.floor(Date.now() / 1000)),
   };
@@ -166,20 +164,19 @@ export function useMe(s: Session | undefined) {
   const load = useCallback(async () => {
     if (!s) return undefined;
     const c = { address: SEASON!, abi: seasonAbi, args: [s.account] } as const;
-    const [isParticipant, claimed, lastRefreshEpoch, isOperator, usdc] = await Promise.all([
+    const [isParticipant, claimed, isOperator, usdc] = await Promise.all([
       publicClient.readContract({ ...c, functionName: "isParticipant" }),
       publicClient.readContract({ ...c, functionName: "claimed" }),
-      publicClient.readContract({ ...c, functionName: "lastRefreshEpoch" }),
       publicClient.readContract({ address: CUSDC, abi: tokenAbi, functionName: "isOperator", args: [s.account, SEASON!] }),
       publicClient.readContract({ address: USDC, abi: usdcAbi, functionName: "balanceOf", args: [s.account] }),
     ]);
-    return { isParticipant, claimed, lastRefreshEpoch, isOperator, usdc };
+    return { isParticipant, claimed, isOperator, usdc };
   }, [s]);
   return usePoll(load);
 }
 
 /** A per-account handle from the season, or a message saying what is missing. */
-export async function myHandle(fn: "flexHandle" | "lockedHandle" | "accFHandle" | "accLHandle" | "tierHandle" | "pointsHandle" | "rewardHandle", user: Address, missing: string): Promise<Hex> {
+export async function myHandle(fn: "flexHandle" | "lockedHandle" | "accFHandle" | "accLHandle" | "pointsHandle" | "rewardHandle", user: Address, missing: string): Promise<Hex> {
   const h = await publicClient.readContract({ address: SEASON!, abi: seasonAbi, functionName: fn, args: [user] });
   if (h === zeroHash) throw new Error(missing);
   return h;
@@ -195,7 +192,7 @@ export function ConnectSheet({ w, children }: { w: Wallet; children?: ReactNode 
   return (
     <div className="sheet">
       <h2>Wallet</h2>
-      <p className="hint">BSC testnet (chain 97). Transactions need a little tBNB for gas.</p>
+      <p className="hint">Gas is paid in tBNB.</p>
       <div className="row">
         {w.s
           ? <span>Connected as {addrLink(w.s.account)}</span>
