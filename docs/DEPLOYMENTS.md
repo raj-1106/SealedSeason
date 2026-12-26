@@ -36,7 +36,7 @@
 
 For testing the v2 web app with our own wallets. 09:11:31 to 10:11:31 UTC (`scripts/deploy.ts`, test preset).
 
-- Season contract: [`0x21a2197BCAc50ef1aB66CaBc063621548313AD0f`](https://testnet.bscscan.com/address/0x21a2197BCAc50ef1aB66CaBc063621548313AD0f)
+- Season contract: [`0x21a2197BCAc50ef1aB66CaBc063621548313AD0f`](https://testnet.bscscan.com/address/0x21a2197BCAc50ef1aB66CaBc063621548313AD0f) ([source verified](https://testnet.bscscan.com/address/0x21a2197BCAc50ef1aB66CaBc063621548313AD0f#code))
 - Deploy: [`0xbff7c5c141d1007c8eb399b7c9317fdd9fb1d008f6b29c46ab559f2fef97685c`](https://testnet.bscscan.com/tx/0xbff7c5c141d1007c8eb399b7c9317fdd9fb1d008f6b29c46ab559f2fef97685c)
 - Fund pool: [`0x6ef2f8fa45753318c6418af0f34d96db131f6015a5565f970a57544fa968dcf1`](https://testnet.bscscan.com/tx/0x6ef2f8fa45753318c6418af0f34d96db131f6015a5565f970a57544fa968dcf1)
 
