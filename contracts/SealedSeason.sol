@@ -41,6 +41,7 @@ contract SealedSeason is ZamaBscConfig {
     bool public revealRequested;
     bool public revealed;
     bool public rewardsEnabled;
+    bool public poolRecovered;
 
     address[] public participants;
     uint256 public finalizedCount;
@@ -79,6 +80,7 @@ contract SealedSeason is ZamaBscConfig {
     event Revealed(uint64[2] weights, uint64 total);
     event Claimed(address indexed user);
     event EmergencyWithdrawn(address indexed user);
+    event PoolRecovered();
 
     error BadConfig();
     error NotOperator();
@@ -98,6 +100,8 @@ contract SealedSeason is ZamaBscConfig {
     error AlreadyClaimed();
     error ParticipantCapReached();
     error RescueNotOpen();
+    error RevealClosed();
+    error PoolNotRecoverable();
 
     modifier onlyOperator() {
         if (msg.sender != operator) revert NotOperator();
@@ -190,6 +194,18 @@ contract SealedSeason is ZamaBscConfig {
         emit PoolFunded();
     }
 
+    /// @notice Return the pool to the operator once it can never be paid out: the reveal disabled rewards, or no reveal
+    /// was submitted before end + RESCUE_DELAY. Moves only what fundPool pulled, so principal is never touched. Once.
+    function recoverPool() external onlyOperator {
+        bool dead = revealed ? !rewardsEnabled : block.timestamp >= uint256(end) + RESCUE_DELAY;
+        if (!poolFunded || poolRecovered || !dead) revert PoolNotRecoverable();
+        poolRecovered = true;
+
+        FHE.allowTransient(_funded, address(token));
+        token.confidentialTransfer(operator, _funded);
+        emit PoolRecovered();
+    }
+
     // ---- user ----
 
     /// @notice Deposit an encrypted amount and ask for `lockedRequest` of it to be locked until claim. `proof` covers
@@ -277,6 +293,7 @@ contract SealedSeason is ZamaBscConfig {
     /// amount publicly decryptable.
     function requestReveal() external {
         if (block.timestamp < end) revert NotEnded();
+        if (block.timestamp >= uint256(end) + RESCUE_DELAY) revert RevealClosed();
         if (!poolFunded || finalizedCount != participants.length) revert NotAllFinalized();
         if (revealRequested) revert AlreadyRequested();
         revealRequested = true;
@@ -300,10 +317,12 @@ contract SealedSeason is ZamaBscConfig {
         hs[6] = euint64.unwrap(_funded);
     }
 
-    /// @notice Publish the KMS-signed cleartexts of `revealHandles()`. Once.
+    /// @notice Publish the KMS-signed cleartexts of `revealHandles()`. Once, and only before end + RESCUE_DELAY, so a
+    /// reveal can never follow an emergency withdrawal.
     function submitReveal(bytes calldata cleartexts, bytes calldata proof) external {
         if (!revealRequested) revert NotRequested();
         if (revealed) revert AlreadyRevealed();
+        if (block.timestamp >= uint256(end) + RESCUE_DELAY) revert RevealClosed();
         FHE.checkSignatures(revealHandles(), cleartexts, proof);
         revealed = true;
 

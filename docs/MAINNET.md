@@ -33,17 +33,13 @@ at least 84 transactions.
 ## Blockers before real funds
 
 1. **Audit.** None has been done.
-2. **Stuck pool.** If rewards are disabled or the reveal never happens, the pool cannot be recovered. It needs an
-   operator sweep that opens only after a long delay and cannot touch user principal.
-3. **Slot squatting.** A zero deposit takes one of the capped participant places. Amounts are encrypted, so a public
+2. **Slot squatting.** A zero deposit takes one of the capped participant places. Amounts are encrypted, so a public
    entry bond or an operator allowlist is the likely fix.
-4. **Late reveal after an emergency withdrawal.** The result then depends on who was finalized first
-   ([SPEC.md](SPEC.md)). Finalize and reveal should close once emergency withdrawals open.
-5. **Settlement automation.** `keeper.ts` is run by hand. It needs a scheduler, retries (an RPC timeout stopped one
+3. **Settlement automation.** `keeper.ts` is run by hand, and a reveal more than 7 days late forfeits all rewards. It needs a scheduler, retries (an RPC timeout stopped one
    testnet run before it sent anything) and monitoring. The calls are permissionless, so anyone can also settle.
-6. **Real token.** The vault needs an ERC-7984 wrapper for a mainnet stablecoin. Whether one exists on BSC has not
+4. **Real token.** The vault needs an ERC-7984 wrapper for a mainnet stablecoin. Whether one exists on BSC has not
    been checked. The deposit limits assume 6 decimals, so the wrapper's decimals must be confirmed.
-7. **Thresholds.** They must be chosen outside the public repository, by a process users can trust.
+5. **Thresholds.** They must be chosen outside the public repository, by a process users can trust.
 
 ## Not checked
 
@@ -53,7 +49,7 @@ at least 84 transactions.
 
 ## Rollout order
 
-1. Fix blockers 2 to 4 and rerun the tests and the testnet run.
+1. Fix blocker 2 and rerun the tests and the testnet run.
 2. Audit.
 3. When Zama mainnet is live on BSC: add the SDK preset, confirm the token wrapper and run one small capped season with
    our own funds.

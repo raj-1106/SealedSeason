@@ -87,7 +87,11 @@ Public state: `setupDone`, `poolFunded`, `revealRequested`, `revealed`, `rewards
 `revealedWeights(i)`, `revealedThresholds(i)`, `totalClear`, `fundedClear`.
 
 Events: `Setup`, `PoolFunded`, `Deposited`, `Withdrawn`, `TierRefreshed`, `Finalized`, `RevealRequested`,
-`Revealed(uint64[2] weights, uint64 total)`, `Claimed`, `EmergencyWithdrawn`.
+`Revealed(uint64[2] weights, uint64 total)`, `Claimed`, `EmergencyWithdrawn`, `PoolRecovered`.
+
+`recoverPool()` (operator, once) returns what `fundPool` pulled, and only when the pool can never be paid: the reveal
+disabled rewards, or there is no reveal at `end + 7 days`. `requestReveal` and `submitReveal` revert with
+`RevealClosed` from `end + 7 days`, so a reveal can never follow an emergency withdrawal or a pool recovery.
 
 ## Access rules
 
@@ -118,16 +122,8 @@ Principal is locked after `end` until `submitReveal`, or until `emergencyWithdra
   participant slot (`test_shortWalletLocksNothing`).
 - **Nobody scored** (`total = 0`). Rewards are disabled, principal is returned
   (`test_zeroTotalGivesNoRewardAndReturnsPrincipal`).
-- **Reveal never happens.** From `end + 7 days`, `emergencyWithdraw` returns both parts. The pool stays in the
-  contract.
-- **Emergency withdraw, then a late reveal.** `emergencyWithdraw` zeroes both parts without accruing first. If the user
-  had not been finalized, the later `finalize` adds a zero balance for the time since their last touch (deposit,
-  withdraw or refresh), so they are scored only up to that touch. `total` is then smaller than it would have been and
-  the others' shares larger. Whatever the rescued user did score is still in `total` but can never be claimed, so that
-  share of the pool stays in the contract. A user finalized before rescuing keeps full points, with the same unclaimable
-  share. Calling `finalize` soon after `end` removes the first effect. This follows from the code; the existing test
-  (`test_emergencyWithdrawReturnsBothPartsOnceAndBlocksClaim`) covers the payout and the blocked `claim`, not the
-  points.
+- **Reveal never happens.** From `end + 7 days`, `emergencyWithdraw` returns both parts and `recoverPool` returns the
+  pool to the operator. No reveal can be submitted after that point.
 
 ## Limits
 
@@ -142,5 +138,5 @@ Principal is locked after `end` until `submitReveal`, or until `emergencyWithdra
   participant is finalized.
 - **Rounding.** Each reward is floored; the remainder stays in the contract
   (`test_rewardsSumToPoolAndPayoutsConserve`).
-- **No operator recovery** of the pool.
+- **A late keeper forfeits rewards.** A reveal not submitted within 7 days of `end` can never be submitted.
 - **Token.** `token` is trusted to be a plain ERC-7984 with no hooks on `confidentialTransfer(From)`.

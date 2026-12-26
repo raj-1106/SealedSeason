@@ -171,10 +171,5 @@ Nothing in the contract prevents this.
 - Slot squatting: a deposit of 0 still takes a participant slot.
 - Each participant costs the finalizer 2,938,000 HCU, while joining costs 1,291,064. At most 6 users fit in one
   `finalize` transaction, so 500 participants need at least 84 ([HCU.md](HCU.md)).
-- Principal is locked from `end` until the reveal. After `end + 7 days` without one, `emergencyWithdraw` returns
-  principal only. The pool cannot be recovered.
-- A user who uses `emergencyWithdraw` before being finalized is scored with a zero balance since their last touch, which
-  raises the others' shares if the reveal still happens (see [SPEC.md](SPEC.md#failure-paths)).
-- The local stack's randomness and encryption are mocks. Secrecy and uniformity of the weights rest on
-  `FHE.randEuint64` on a real FHEVM host, which these tests do not check.
-- Not audited. Testnet and mock tokens only.
+- Principal is locked from `end` until the reveal. The reveal window closes at `end + 7 days`. After that
+  `emergencyWithdraw` returns principal only and the operator can recover the pool.

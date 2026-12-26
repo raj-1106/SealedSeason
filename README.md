@@ -74,7 +74,7 @@ The v2 app. **All three use simulated data:** the RPC responses were mocked in a
 | Hosted web app, built from the v1 code | v1 | [sealed-season.vercel.app](https://sealed-season.vercel.app/) |
 | Vault contract | v2 | [contracts/SealedSeason.sol](contracts/SealedSeason.sol) |
 | End-to-end testnet run, 78 of 78 checks, on [`0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb`](https://testnet.bscscan.com/address/0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb) | v2 | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
-| 61 tests passing on the local cleartext stack | v2 | `forge test` |
+| 68 tests passing on the local cleartext stack | v2 | `forge test` |
 | HCU (FHE compute cost) per function, all under the per-transaction limits, local measurement | v2 | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
 | Web app for v2, run locally. One browser run with a real wallet (the operator's own, the only participant): deposit, claim, reward verification | v2 | [app/](app/), [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
 
@@ -130,10 +130,9 @@ Full table and calculations: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 - **Public:** participant addresses, the timing of deposits, withdrawals and refreshes, the pool size, and amounts wrapped into or unwrapped from cUSDC.
 - **Splitting across wallets gets around `maxAcc`.**
 - **Participant slots can be squatted:** a zero deposit takes one of them.
-- **Principal is locked from the season end until the reveal.** If there is no reveal 7 days after the end, `emergencyWithdraw` returns principal only.
-- **Emergency withdraw before being finalized changes the split.** The user is then scored with a zero balance since their last touch. If the reveal still happens, the others' shares are larger, and the rescued user's share stays in the contract. Calling `finalize` for everyone soon after the end avoids the first effect.
-- **The pool has no recovery path.** If rewards are disabled or never revealed, it stays in the contract.
-- **Not audited.** Testnet and mock tokens only.
+- **Principal is locked from the season end until the reveal.** The reveal must be submitted within 7 days of the end. After that it is closed and `emergencyWithdraw` returns principal only.
+- **The operator can take the pool back only when it can never be paid:** the reveal disabled rewards, or no reveal arrived within 7 days. A late keeper therefore costs participants their rewards.
+- **The deployed test season is older than the last two rules.** It has no reveal deadline and no pool recovery.
 
 ## Under the hood
 

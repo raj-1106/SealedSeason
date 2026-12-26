@@ -1079,15 +1079,93 @@ contract SealedSeasonTest is SealedSeasonHarness {
         vm.expectRevert(SealedSeason.AlreadyClaimed.selector);
         season.emergencyWithdraw();
 
-        // the reveal can still happen later; alice cannot claim on top of her rescue
+        // no reveal can follow a rescue: the window closed at end + RESCUE_DELAY
         _finalizeAll(season);
+        vm.expectRevert(SealedSeason.RevealClosed.selector);
         season.requestReveal();
-        (Plaintexts memory pt, bytes memory proof) = decryptPublicWithSignatures(season.revealHandles());
-        season.submitReveal(pt.abiEncoded(), proof);
+    }
+
+    function test_submitRevealAfterDeadlineReverts() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 60e6);
+        (bytes memory clear, bytes memory proof) = _prepReveal(season);
+        vm.warp(E + 7 days);
+        vm.expectRevert(SealedSeason.RevealClosed.selector);
+        season.submitReveal(clear, proof);
+    }
+
+    function test_revealOneSecondBeforeDeadlineSucceeds() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 60e6);
+        (bytes memory clear, bytes memory proof) = _prepReveal(season);
+        vm.warp(E + 7 days - 1);
+        season.submitReveal(clear, proof);
+        assertTrue(season.revealed());
+    }
+
+    // ---- pool recovery ----
+
+    function _recover(SealedSeason s) internal {
+        vm.prank(op.addr);
+        s.recoverPool();
+    }
+
+    function _expectNotRecoverable(SealedSeason s) internal {
+        vm.prank(op.addr);
+        vm.expectRevert(SealedSeason.PoolNotRecoverable.selector);
+        s.recoverPool();
+    }
+
+    function test_recoverPoolAfterMissedRevealLeavesPrincipal() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 60e6);
+        vm.warp(E + 7 days - 1);
+        _expectNotRecoverable(season);
+        vm.warp(E + 7 days);
+        _recover(season);
+        assertEq(_tokBal(op), POOL);
+        _expectNotRecoverable(season); // once
+        assertEq(_tokBal(op), POOL);
         vm.prank(alice.addr);
-        vm.expectRevert(SealedSeason.AlreadyClaimed.selector);
-        season.claim();
+        season.emergencyWithdraw();
         assertEq(_tokBal(alice), 1_000e6);
+    }
+
+    function test_recoverPoolByNonOperatorReverts() public {
+        _ready(season);
+        vm.warp(E + 7 days);
+        vm.prank(alice.addr);
+        vm.expectRevert(SealedSeason.NotOperator.selector);
+        season.recoverPool();
+    }
+
+    function test_recoverPoolWhenRewardsDisabled() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6);
+        _wd(season, alice, 100e6); // zero total: rewards disabled
+        _reveal(season);
+        _recover(season);
+        assertEq(_tokBal(op), POOL);
+    }
+
+    function test_recoverPoolWhenRewardsEnabledReverts() public {
+        _ready(season);
+        vm.warp(S);
+        _dep(season, alice, 100e6, 60e6);
+        _reveal(season);
+        _expectNotRecoverable(season);
+        vm.warp(E + 30 days);
+        _expectNotRecoverable(season);
+    }
+
+    function test_recoverPoolBeforeFundingReverts() public {
+        _setup(season);
+        vm.warp(E + 7 days);
+        _expectNotRecoverable(season);
     }
 
     // ---- weight-probing: indistinguishability and monotone transcripts ----
