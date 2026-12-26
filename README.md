@@ -73,7 +73,7 @@ The v2 app. **All three use simulated data:** the RPC responses were mocked in a
 | Second test season, used from a browser wallet | v1 | [`0x7990e3A36d8a2B73Df4DF0dB99675710b9BA79B0`](https://testnet.bscscan.com/address/0x7990e3A36d8a2B73Df4DF0dB99675710b9BA79B0) |
 | Hosted web app, built from the v1 code | v1 | [sealed-season.vercel.app](https://sealed-season.vercel.app/) |
 | Vault contract | v2 | [contracts/SealedSeason.sol](contracts/SealedSeason.sol) |
-| End-to-end testnet run, 78 of 78 checks, on [`0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb`](https://testnet.bscscan.com/address/0xbed4dfe293f12d95acbcc8c6bd8d713d962455eb) | v2 | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
+| End-to-end testnet run, 75 of 75 checks, on [`0x1c39e250ab480aff5a0c7731863aaa84b5f8777d`](https://testnet.bscscan.com/address/0x1c39e250ab480aff5a0c7731863aaa84b5f8777d) | v2 | [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
 | 68 tests passing on the local cleartext stack | v2 | `forge test` |
 | HCU (FHE compute cost) per function, all under the per-transaction limits, local measurement | v2 | [docs/HCU.md](docs/HCU.md), [test/HCU.t.sol](test/HCU.t.sol) |
 | Web app for v2, run locally. One browser run with a real wallet (the operator's own, the only participant): deposit, claim, reward verification | v2 | [app/](app/), [docs/DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
@@ -132,7 +132,7 @@ Full table and calculations: [docs/CONFIDENTIALITY.md](docs/CONFIDENTIALITY.md).
 - **Participant slots can be squatted:** a zero deposit takes one of them.
 - **Principal is locked from the season end until the reveal.** The reveal must be submitted within 7 days of the end. After that it is closed and `emergencyWithdraw` returns principal only.
 - **The operator can take the pool back only when it can never be paid:** the reveal disabled rewards, or no reveal arrived within 7 days. A late keeper therefore costs participants their rewards.
-- **The deployed test season is older than the last two rules.** It has no reveal deadline and no pool recovery.
+- **The last two rules are tested locally only.** The latest testnet season has them, but the run did not exercise them.
 
 ## Under the hood
 
